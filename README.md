@@ -58,7 +58,7 @@ sentinelsec-dashboard
 # open http://127.0.0.1:8787
 ```
 
-It shows discovery counts, current candidates, official links when the feed provides them, tool availability, reports, and persisted findings. The **Run discovery** action invokes the normal CLI with a single-process lock. Finding status changes are written to `data/findings.json` with an append-only status history. External authorized audits are intentionally not started by a browser button because scope and authorization must be independently verified first.
+It shows discovery counts, current candidates, official links when the feed provides them, tool availability, reports, and persisted findings. The **Run discovery** action invokes the normal CLI with a single-process lock. Finding status changes are written to `data/findings.json` with an append-only status history. External authorized audits are intentionally not started by a browser button because scope and authorization must be independently verified first. The dashboard has no user authentication and is intended for loopback-only use on a trusted machine. Do not bind it to `0.0.0.0`, expose it through a reverse proxy, or make it reachable from a network; its API can trigger discovery and change local finding records.
 
 ## GitHub Actions
 
@@ -87,4 +87,4 @@ The test suite covers feed normalization, unknown KYC behavior, retry/cache beha
 
 ## Explicit limitations
 
-This repository currently provides a stable CLI and Actions workflow rather than a dashboard. It does not claim complete Solana validator/Anchor integration, automatic exploit validation, guaranteed vulnerability discovery, production fork testing, or automatic disclosure. Every potential finding requires scope verification, local reproduction, evidence review, and human approval.
+This repository includes a local dashboard, CLI, and GitHub Actions workflows. It does not claim complete Solana validator/Anchor integration, automatic exploit validation, guaranteed vulnerability discovery, production fork testing, or automatic disclosure. Every potential finding requires scope verification, local reproduction, evidence review, and human approval.
