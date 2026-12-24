@@ -3,7 +3,7 @@ name: SentinelSec Tests
 on:
   workflow_dispatch:
   pull_request:
-    branches: [main]
+    branches: [main, audit/repair-completion]
   push:
     branches: [main]
 
