@@ -72,7 +72,7 @@ class DashboardService:
         result = []
         for path in sorted((self.root / "reports").rglob("*") if (self.root / "reports").exists() else []):
             if path.is_file():
-                result.append({"name": str(path.relative_to(self.root)), "bytes": path.stat().st_size})
+                result.append({"name": path.relative_to(self.root).as_posix(), "bytes": path.stat().st_size})
         return result
 
     def run_discovery(self) -> dict:

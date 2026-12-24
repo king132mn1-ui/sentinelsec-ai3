@@ -115,7 +115,7 @@ def run_source_review(
         "source_path": str(source),
         "solidity_file_count": len(solidity),
         "rust_manifest_found": bool(rust_manifests),
-        "rust_manifests": [str(path.relative_to(source)) for path in rust_manifests],
+        "rust_manifests": [path.relative_to(source).as_posix() for path in rust_manifests],
         "anchor_project_found": anchor_manifest.is_file(),
         "results": results,
         "limitations": [
