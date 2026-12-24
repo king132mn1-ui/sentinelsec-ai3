@@ -1,0 +1,9 @@
+{
+  "feed_url": "https://immunefi.com/public-api/bounties.json",
+  "minimum_bounty_usd": 1500,
+  "launch_year": 2026,
+  "exclude_kyc_required": true,
+  "exclude_invite_only": true,
+  "request_timeout_seconds": 30,
+  "user_agent": "SentinelSec-AI/0.2"
+}
