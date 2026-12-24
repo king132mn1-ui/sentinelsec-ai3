@@ -6,6 +6,8 @@ import ssl
 
 from sentinelsec import integrations
 
+# Regression coverage for pinned webhook destinations and SSRF protections.
+
 
 def test_webhook_status_never_returns_secret_value():
     secret = "x" * 40
