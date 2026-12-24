@@ -31,6 +31,9 @@ jobs:
           python -m pip install -e .
           python -m pip install slither-analyzer
       - uses: foundry-rs/foundry-toolchain@v1
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - name: Validate URLs
         env:
           REPO_URL: ${{ inputs.repository_url }}
