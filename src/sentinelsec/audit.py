@@ -75,6 +75,8 @@ def run_source_review(
     if rust_manifest.exists():
         results.append(run_command(["cargo", "test", "--workspace", "--all-targets"], source, 3600))
         results.append(run_command(["cargo", "clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"], source, 1800))
+        results.append(run_command(["cargo", "fmt", "--all", "--", "--check"], source, 600))
+        results.append(run_command(["cargo", "audit", "--json"], source, 900))
     else:
         results.append({"command": ["cargo", "test", "--workspace"], "status": "not_applicable", "exit_code": None, "output": "No root Cargo.toml found."})
     summary = {
@@ -83,7 +85,7 @@ def run_source_review(
         "commit_hash": commit_hash,
         "program_url": scope_url,
         "scope_url": scope_url,
-        "scope_verification_status": "confirmed_by_operator",
+        "scope_verification_status": "operator_confirmed_requires_independent_verification",
         "authorization_confirmed_by_operator": True,
         "source_path": str(source),
         "solidity_file_count": len(solidity),
@@ -103,7 +105,7 @@ def run_source_review(
         f"- Repository: {repository or 'unknown'}",
         f"- Commit: {commit_hash or 'unknown'}",
         f"- Program/scope URL: {scope_url}",
-        "- Scope verification: confirmed by operator",
+        "- Scope verification: operator confirmed; independent program/source/deployment verification still required",
         f"- Solidity files: {len(solidity)}",
         f"- Rust workspace: {'yes' if rust_manifest.exists() else 'no'}",
         "",

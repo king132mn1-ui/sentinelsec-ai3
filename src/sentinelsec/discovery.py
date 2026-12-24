@@ -1,6 +1,9 @@
 import json
+import time
+import urllib.error
 import urllib.request
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from sentinelsec.models import Program
@@ -116,12 +119,48 @@ def normalize_entry(item: dict[str, Any]) -> Program:
     )
 
 
-def fetch_feed(url: str, timeout: int = 30, user_agent: str = "SentinelSec-AI/0.2") -> Any:
+def _read_cache(path: Path, ttl_seconds: int) -> Any | None:
+    if not path.exists():
+        return None
+    try:
+        cached = json.loads(path.read_text(encoding="utf-8"))
+        age = datetime.now().timestamp() - float(cached["fetched_at_epoch"])
+        return cached["payload"] if age <= ttl_seconds else None
+    except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+
+
+def _write_cache(path: Path, payload: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(path.suffix + ".tmp")
+    temporary.write_text(
+        json.dumps({"fetched_at_epoch": datetime.now().timestamp(), "payload": payload}), encoding="utf-8"
+    )
+    temporary.replace(path)
+
+
+def fetch_feed(url: str, timeout: int = 30, user_agent: str = "SentinelSec-AI/0.2", *, retries: int = 3, backoff_seconds: float = 1.0, cache_path: str | None = None, cache_ttl_seconds: int = 900) -> Any:
     request = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "application/json"})
-    with urllib.request.urlopen(request, timeout=timeout) as response:
-        if response.status != 200:
-            raise RuntimeError(f"Feed returned HTTP {response.status}")
-        return json.loads(response.read().decode("utf-8"))
+    cache = Path(cache_path) if cache_path else None
+    last_error: Exception | None = None
+    for attempt in range(max(1, retries)):
+        try:
+            with urllib.request.urlopen(request, timeout=timeout) as response:
+                if response.status != 200:
+                    raise RuntimeError(f"Feed returned HTTP {response.status}")
+                payload = json.loads(response.read().decode("utf-8"))
+                if cache:
+                    _write_cache(cache, payload)
+                return payload
+        except (OSError, ValueError, urllib.error.URLError, json.JSONDecodeError) as exc:
+            last_error = exc
+            if attempt + 1 < max(1, retries):
+                time.sleep(backoff_seconds * (2**attempt))
+    if cache:
+        fallback = _read_cache(cache, cache_ttl_seconds)
+        if fallback is not None:
+            return fallback
+    raise RuntimeError(f"Unable to fetch discovery feed after {max(1, retries)} attempts: {last_error}") from last_error
 
 
 def filter_programs(programs: list[Program], settings: dict[str, Any]) -> list[Program]:
@@ -147,5 +186,9 @@ def discover(settings: dict[str, Any]) -> list[Program]:
         settings["feed_url"],
         int(settings.get("request_timeout_seconds", 30)),
         str(settings.get("user_agent", "SentinelSec-AI/0.2")),
+        retries=int(settings.get("retry_attempts", 3)),
+        backoff_seconds=float(settings.get("retry_backoff_seconds", 1.0)),
+        cache_path=settings.get("cache_path"),
+        cache_ttl_seconds=int(settings.get("cache_ttl_seconds", 900)),
     )
     return filter_programs([normalize_entry(x) for x in extract_entries(payload)], settings)

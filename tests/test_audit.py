@@ -13,5 +13,5 @@ def test_writes_report_with_provenance(tmp_path):
     assert result["solidity_file_count"] == 1
     assert result["repository_url"] == "https://github.com/example/repo"
     assert result["program_url"] == "https://example.org/scope"
-    assert result["scope_verification_status"] == "confirmed_by_operator"
+    assert result["scope_verification_status"] == "operator_confirmed_requires_independent_verification"
     assert (tmp_path / "out" / "audit-report.md").exists()

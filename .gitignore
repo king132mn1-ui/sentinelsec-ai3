@@ -6,6 +6,8 @@ dist/
 build/
 *.egg-info/
 .audit-work/
+data/immunefi-cache.json
+data/immunefi-cache.json.tmp
 reports/*
 !reports/.gitkeep
 .env
