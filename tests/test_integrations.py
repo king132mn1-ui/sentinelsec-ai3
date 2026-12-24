@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import socket
 
 from sentinelsec import integrations
 
@@ -38,8 +39,9 @@ def test_webhook_signs_timestamp_and_exact_body(monkeypatch):
             return Response()
 
     captured = {}
-    monkeypatch.setattr(integrations, "_is_public_webhook", lambda url: True)
-    monkeypatch.setattr(integrations.urllib.request, "build_opener", lambda *_: Opener())
+    pinned = (socket.AF_INET, socket.SOCK_STREAM, 6, ("93.184.216.34", 443))
+    monkeypatch.setattr(integrations, "_resolve_public_webhook", lambda url: pinned)
+    monkeypatch.setattr(integrations.urllib.request, "build_opener", lambda *handlers: (captured.update(handlers=handlers) or Opener()))
     monkeypatch.setattr(integrations.time, "time", lambda: 1_800_000_000)
     secret = "s" * 40
     result = integrations.send_webhook(
@@ -56,3 +58,59 @@ def test_webhook_signs_timestamp_and_exact_body(monkeypatch):
     assert signature == "sha256=" + expected
     assert json.loads(body)["event"] == "test.event"
     assert secret not in repr(result)
+    pinned_handler = next(h for h in captured["handlers"] if isinstance(h, integrations._PinnedHTTPSHandler))
+    assert pinned_handler._address_info == pinned
+
+
+def test_dns_resolution_rejects_any_non_global_answer(monkeypatch):
+    answers = [
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443)),
+    ]
+    monkeypatch.setattr(integrations.socket, "getaddrinfo", lambda *args, **kwargs: answers)
+    assert integrations._resolve_public_webhook("https://hooks.example.test/events") is None
+
+
+def test_dns_resolution_failure_is_rejected(monkeypatch):
+    monkeypatch.setattr(integrations.socket, "getaddrinfo", lambda *args, **kwargs: (_ for _ in ()).throw(socket.gaierror("no DNS")))
+    assert integrations._resolve_public_webhook("https://hooks.example.test/events") is None
+
+
+def test_redirects_are_never_followed():
+    handler = integrations._NoRedirect()
+    assert handler.redirect_request(None, None, 302, "Found", {}, "https://127.0.0.1/") is None
+
+
+def test_pinned_https_connection_connects_to_validated_sockaddr(monkeypatch):
+    calls = {}
+
+    class FakeSocket:
+        def settimeout(self, value):
+            calls["timeout"] = value
+
+        def connect(self, address):
+            calls["address"] = address
+
+        def close(self):
+            calls["closed"] = True
+
+    class FakeContext:
+        def wrap_socket(self, sock, server_hostname):
+            calls["sni"] = server_hostname
+            return "wrapped-socket"
+
+    def fake_socket(family, socktype, proto):
+        calls["socket_args"] = (family, socktype, proto)
+        return FakeSocket()
+
+    monkeypatch.setattr(integrations.socket, "socket", fake_socket)
+    connection = integrations._PinnedHTTPSConnection(
+        "hooks.example.test",
+        (socket.AF_INET, socket.SOCK_STREAM, 6, ("93.184.216.34", 443)),
+        timeout=3,
+        context=FakeContext(),
+    )
+    connection.connect()
+    assert calls["address"] == ("93.184.216.34", 443)
+    assert calls["sni"] == "hooks.example.test"
+    assert connection.sock == "wrapped-socket"
