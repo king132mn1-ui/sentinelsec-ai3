@@ -90,7 +90,9 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
     def https_open(self, req):
         return self.do_open(
             lambda host, **kwargs: _PinnedHTTPSConnection(
-                host, self._address_info, **kwargs
+                host,
+                self._address_info,
+                **{key: value for key, value in kwargs.items() if key != "check_hostname"},
             ),
             req,
             context=self._context,
