@@ -1,0 +1,61 @@
+name: Authorized Source Review
+on:
+  workflow_dispatch:
+    inputs:
+      repository_url:
+        description: HTTPS Git URL explicitly listed in bounty scope
+        required: true
+        type: string
+      official_scope_url:
+        description: Official bounty program scope URL
+        required: true
+        type: string
+      authorization_confirmed:
+        description: Confirm exact source/asset is in scope and review is permitted
+        required: true
+        type: boolean
+permissions:
+  contents: read
+jobs:
+  review:
+    if: inputs.authorization_confirmed == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Install tools
+        run: |
+          python -m pip install -e .
+          python -m pip install slither-analyzer
+      - uses: foundry-rs/foundry-toolchain@v1
+      - name: Validate URLs
+        env:
+          REPO_URL: ${{ inputs.repository_url }}
+          SCOPE_URL: ${{ inputs.official_scope_url }}
+        run: |
+          python - <<'PY'
+          import os
+          from urllib.parse import urlparse
+          for name in ("REPO_URL", "SCOPE_URL"):
+              u = urlparse(os.environ[name])
+              if u.scheme != "https" or not u.netloc:
+                  raise SystemExit(f"{name} must be an HTTPS URL")
+          PY
+      - name: Clone authorized source
+        env:
+          REPO_URL: ${{ inputs.repository_url }}
+        run: git clone --depth 1 --no-tags "$REPO_URL" target-source
+      - name: Run local review
+        env:
+          SCOPE_URL: ${{ inputs.official_scope_url }}
+        run: python -m sentinelsec audit --source target-source --scope-url "$SCOPE_URL" --confirm-authorization --report-dir reports/audit
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: authorized-source-review
+          path: reports/audit/
+          if-no-files-found: warn
+          retention-days: 14
