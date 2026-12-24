@@ -49,6 +49,17 @@ Missing tools, failed builds, timeouts, and non-zero exits are recorded as tool 
 
 Discovery reports are JSON candidate records containing bounty, launch, KYC, invite-only, chain, repository, eligibility, and raw feed fields. Audit reports contain JSON and Markdown with repository URL, commit hash, program/scope URL, authorization status, files detected, commands, exit statuses, tool output, and limitations. A report may say `incomplete` or `requires independent verification`; that is intentional.
 
+## Local dashboard
+
+The repository includes a local dashboard backed by the real JSON state and reports; it does not display synthetic metrics:
+
+```bash
+sentinelsec-dashboard
+# open http://127.0.0.1:8787
+```
+
+It shows discovery counts, current candidates, official links when the feed provides them, tool availability, reports, and persisted findings. The **Run discovery** action invokes the normal CLI with a single-process lock. Finding status changes are written to `data/findings.json` with an append-only status history. External authorized audits are intentionally not started by a browser button because scope and authorization must be independently verified first.
+
 ## GitHub Actions
 
 - **SentinelSec Discovery** supports manual `workflow_dispatch` and a weekly schedule. It installs the package, runs tests, fetches discovery data, persists state, and uploads `discovery-results`.
