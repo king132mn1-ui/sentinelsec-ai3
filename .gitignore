@@ -8,8 +8,15 @@ build/
 .audit-work/
 data/immunefi-cache.json
 data/immunefi-cache.json.tmp
+data/findings.json
+data/findings.json.tmp
+data/state.json.bak
 reports/*
 !reports/.gitkeep
 .env
+.env.*
+!.env.example
+secrets/
+*.secret
 *.pem
 *.key

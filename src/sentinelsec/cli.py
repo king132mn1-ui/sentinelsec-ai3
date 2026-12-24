@@ -5,6 +5,7 @@ from pathlib import Path
 
 from sentinelsec.audit import run_source_review
 from sentinelsec.discovery import discover
+from sentinelsec.integrations import send_webhook
 from sentinelsec.state import changed, load_state, mark_seen, record_history, save_state, unseen
 
 
@@ -27,6 +28,13 @@ def discover_command(args):
     }
     save_state(args.state, state)
     print(f"Candidates: {len(programs)}; new: {len(fresh)}; changed: {len(changed_programs)}")
+    webhook = send_webhook("sentinelsec.discovery.completed", {
+        "candidate_count": len(programs),
+        "new_count": len(fresh),
+        "changed_count": len(changed_programs),
+    })
+    if webhook["status"] not in {"not_configured", "delivered"}:
+        print(f"Webhook status: {webhook['status']} ({webhook.get('reason', webhook.get('http_status', 'unavailable'))})")
     return 0
 
 

@@ -61,8 +61,13 @@ def run_source_review(
     output.mkdir(parents=True, exist_ok=True)
     repository = repository_url or git_value(source, "config", "--get", "remote.origin.url")
     commit_hash = git_value(source, "rev-parse", "HEAD")
-    solidity = list(source.rglob("*.sol"))
-    rust_manifest = source / "Cargo.toml"
+    excluded = {".git", "target", "node_modules", "vendor", ".anchor"}
+    solidity = [path for path in source.rglob("*.sol") if not (excluded & set(path.relative_to(source).parts))]
+    rust_manifests = [source / "Cargo.toml"] if (source / "Cargo.toml").is_file() else [
+        path for path in source.rglob("Cargo.toml") if not (excluded & set(path.relative_to(source).parts))
+    ]
+    rust_manifests = sorted(set(rust_manifests), key=lambda path: (len(path.parts), str(path)))
+    anchor_manifest = source / "Anchor.toml"
     results = []
     if solidity:
         slither_result = run_command(["slither", ".", "--json", str((output / "slither.json").resolve())], source, 1800)
@@ -83,13 +88,22 @@ def run_source_review(
         results.append(run_command(["forge", "test", "-vv"], source, 3600))
     else:
         results.append({"command": ["forge", "test", "-vv"], "status": "not_applicable", "exit_code": None, "output": "No foundry.toml found."})
-    if rust_manifest.exists():
-        results.append(run_command(["cargo", "test", "--workspace", "--all-targets"], source, 3600))
-        results.append(run_command(["cargo", "clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"], source, 1800))
-        results.append(run_command(["cargo", "fmt", "--all", "--", "--check"], source, 600))
-        results.append(run_command(["cargo", "audit", "--json"], source, 900))
+    if rust_manifests:
+        for manifest in rust_manifests:
+            crate_dir = manifest.parent
+            manifest_name = str(manifest.relative_to(source))
+            commands = (
+                (["cargo", "test", "--workspace", "--all-targets"], 3600),
+                (["cargo", "clippy", "--workspace", "--all-targets", "--all-features", "--", "-D", "warnings"], 1800),
+                (["cargo", "fmt", "--all", "--", "--check"], 600),
+                (["cargo", "audit", "--json"], 900),
+            )
+            for command, timeout in commands:
+                result = run_command(command, crate_dir, timeout)
+                result["manifest"] = manifest_name
+                results.append(result)
     else:
-        results.append({"command": ["cargo", "test", "--workspace"], "status": "not_applicable", "exit_code": None, "output": "No root Cargo.toml found."})
+        results.append({"command": ["cargo", "test", "--workspace"], "status": "not_applicable", "exit_code": None, "output": "No Cargo.toml manifest found."})
     summary = {
         "created_at": datetime.now(timezone.utc).isoformat(),
         "repository_url": repository,
@@ -100,7 +114,9 @@ def run_source_review(
         "authorization_confirmed_by_operator": True,
         "source_path": str(source),
         "solidity_file_count": len(solidity),
-        "rust_manifest_found": rust_manifest.exists(),
+        "rust_manifest_found": bool(rust_manifests),
+        "rust_manifests": [str(path.relative_to(source)) for path in rust_manifests],
+        "anchor_project_found": anchor_manifest.is_file(),
         "results": results,
         "limitations": [
             "Static-analysis output is not proof of exploitability.",
@@ -118,7 +134,8 @@ def run_source_review(
         f"- Program/scope URL: {scope_url}",
         "- Scope verification: operator confirmed; independent program/source/deployment verification still required",
         f"- Solidity files: {len(solidity)}",
-        f"- Rust workspace: {'yes' if rust_manifest.exists() else 'no'}",
+        f"- Rust manifests: {', '.join(summary['rust_manifests']) if rust_manifests else 'none'}",
+        f"- Anchor.toml: {'yes' if anchor_manifest.is_file() else 'no'}",
         "",
         "## Tool results",
         "",

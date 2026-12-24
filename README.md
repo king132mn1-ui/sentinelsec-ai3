@@ -41,7 +41,7 @@ The command validates HTTPS URLs, records the repository URL and checked-out com
 
 - Solidity: Slither when Solidity files are present.
 - Foundry: `forge test -vv` when `foundry.toml` exists.
-- Rust: Cargo tests, Clippy with warnings denied, rustfmt check, and Cargo Audit when available.
+- Rust/Solana/Anchor: Cargo tests, Clippy with warnings denied, rustfmt check, and Cargo Audit for root or nested Cargo manifests when available. Anchor.toml is recorded as project context; this is not a Solana validator, deployment, or program-test harness.
 
 Missing tools, failed builds, timeouts, and non-zero exits are recorded as tool results. They are not converted into vulnerability claims. Run untrusted target builds in a disposable environment without GitHub credentials or production secrets.
 
@@ -58,7 +58,13 @@ sentinelsec-dashboard
 # open http://127.0.0.1:8787
 ```
 
-It shows discovery counts, current candidates, official links when the feed provides them, tool availability, reports, and persisted findings. The **Run discovery** action invokes the normal CLI with a single-process lock. Finding status changes are written to `data/findings.json` with an append-only status history. External authorized audits are intentionally not started by a browser button because scope and authorization must be independently verified first. The dashboard has no user authentication and is intended for loopback-only use on a trusted machine. Do not bind it to `0.0.0.0`, expose it through a reverse proxy, or make it reachable from a network; its API can trigger discovery and change local finding records.
+It shows discovery counts, current candidates, official links when the feed provides them, tool availability, reports, and persisted findings. The **Run discovery** action invokes the normal CLI with a single-process lock. Finding status changes are written to `data/findings.json` with a status history. External authorized audits are intentionally not started by a browser button because scope and authorization must be independently verified first. The dashboard has no user login and is strictly loopback-only: startup rejects non-loopback bind addresses, and requests require a local Host. State-changing API calls require a same-origin `Origin`, same-origin Fetch Metadata when supplied, and JSON content type. Security headers and no-store caching are applied. Do not expose it through a reverse proxy, tunnel, or network interface; it is designed for one trusted local operator, not multi-user hosting.
+
+## API keys, secrets, and webhooks
+
+The current Immunefi discovery source is public and requires no API key. Solidity/Rust analyzers run locally and do not require provider credentials. Do not put secrets in `config/settings.json`, reports, source control, or command-line arguments. Future provider credentials should be supplied through the execution environment or a dedicated secret manager; the dashboard reports integration configuration state without returning secret values.
+
+An optional **outgoing** discovery webhook is supported. Set `SENTINELSEC_WEBHOOK_URL` to a public HTTPS endpoint and `SENTINELSEC_WEBHOOK_SECRET` to a random secret of at least 32 bytes using your shell/CI secret store. The process sends only aggregate candidate/new/changed counts; it signs the exact JSON body with HMAC-SHA256 and sends `X-SentinelSec-Timestamp` and `X-SentinelSec-Signature: sha256=...`. Missing webhook configuration disables delivery; failed delivery does not discard a successful discovery run. Redirects, non-HTTPS URLs, private/local destinations, and nonstandard ports are rejected. Never commit the webhook secret. Incoming webhooks are not implemented.
 
 ## GitHub Actions
 
@@ -66,7 +72,7 @@ It shows discovery counts, current candidates, official links when the feed prov
 - **Authorized Source Review** accepts an HTTPS repository URL, official scope URL, and an explicit authorization confirmation. It validates URLs, clones the authorized source, installs Slither/Foundry/Rust tooling on the runner, runs local review, and uploads `authorized-source-review`.
 - **SentinelSec Tests** runs on pull requests, pushes to `main`, and manual dispatch. It installs the package, runs the full test suite, and compiles Python modules.
 
-Workflow permissions are least-privilege per job. The discovery workflow needs `contents: write` only to persist its state; the authorized review workflow uses `contents: read`. No workflow sends transactions or submits reports.
+Workflow permissions are least-privilege per job. The discovery workflow needs `contents: write` only to persist its state; the authorized review workflow uses `contents: read`. No workflow sends transactions or submits reports. The authorized review job must not be given repository secrets; run third-party build scripts only in a disposable, credential-free environment.
 
 ## Troubleshooting
 
