@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import json
 import socket
+import ssl
 
 from sentinelsec import integrations
 
@@ -96,6 +97,7 @@ def test_pinned_https_connection_connects_to_validated_sockaddr(monkeypatch):
 
     class FakeContext:
         check_hostname = False
+        verify_mode = ssl.CERT_REQUIRED
 
         def wrap_socket(self, sock, server_hostname):
             calls["sni"] = server_hostname
