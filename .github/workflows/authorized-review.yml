@@ -1,4 +1,5 @@
 name: Authorized Source Review
+
 on:
   workflow_dispatch:
     inputs:
@@ -14,8 +15,10 @@ on:
         description: Confirm exact source/asset is in scope and review is permitted
         required: true
         type: boolean
+
 permissions:
   contents: read
+
 jobs:
   review:
     if: inputs.authorization_confirmed == true
@@ -23,6 +26,8 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -44,8 +49,8 @@ jobs:
           from urllib.parse import urlparse
           for name in ("REPO_URL", "SCOPE_URL"):
               u = urlparse(os.environ[name])
-              if u.scheme != "https" or not u.netloc:
-                  raise SystemExit(f"{name} must be an HTTPS URL")
+              if u.scheme != "https" or not u.netloc or u.username or u.password:
+                  raise SystemExit(f"{name} must be an HTTPS URL without embedded credentials")
           PY
       - name: Clone authorized source
         env:
@@ -53,8 +58,9 @@ jobs:
         run: git clone --depth 1 --no-tags "$REPO_URL" target-source
       - name: Run local review
         env:
+          REPO_URL: ${{ inputs.repository_url }}
           SCOPE_URL: ${{ inputs.official_scope_url }}
-        run: python -m sentinelsec audit --source target-source --scope-url "$SCOPE_URL" --confirm-authorization --report-dir reports/audit
+        run: python -m sentinelsec audit --source target-source --repository-url "$REPO_URL" --scope-url "$SCOPE_URL" --confirm-authorization --report-dir reports/audit
       - uses: actions/upload-artifact@v4
         if: always()
         with:
