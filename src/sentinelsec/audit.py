@@ -65,7 +65,18 @@ def run_source_review(
     rust_manifest = source / "Cargo.toml"
     results = []
     if solidity:
-        results.append(run_command(["slither", ".", "--json", str((output / "slither.json").resolve())], source, 1800))
+        slither_result = run_command(["slither", ".", "--json", str((output / "slither.json").resolve())], source, 1800)
+        slither_json = output / "slither.json"
+        if slither_result["status"] == "nonzero_exit" and slither_json.exists():
+            try:
+                slither_data = json.loads(slither_json.read_text(encoding="utf-8"))
+                detectors = slither_data.get("results", {}).get("detectors", [])
+                slither_result["status"] = "completed_with_findings"
+                slither_result["finding_count"] = len(detectors)
+                slither_result["finding_status"] = "unconfirmed_requires_manual_triage"
+            except (OSError, TypeError, ValueError, json.JSONDecodeError):
+                pass
+        results.append(slither_result)
     else:
         results.append({"command": ["slither", "."], "status": "not_applicable", "exit_code": None, "output": "No Solidity files found."})
     if (source / "foundry.toml").exists():
@@ -113,7 +124,10 @@ def run_source_review(
         "",
     ]
     for item in results:
-        lines += [f"### {' '.join(item['command'])}", f"- Status: {item['status']}", f"- Exit code: {item.get('exit_code')}", "", "```text", item.get("output", "")[-12000:], "```", ""]
+        lines += [f"### {' '.join(item['command'])}", f"- Status: {item['status']}", f"- Exit code: {item.get('exit_code')}"]
+        if "finding_count" in item:
+            lines += [f"- Findings emitted: {item['finding_count']}", f"- Finding status: {item['finding_status']}"]
+        lines += ["", "```text", item.get("output", "")[-12000:], "```", ""]
     lines += ["## Limitations", *[f"- {item}" for item in summary["limitations"]]]
     (output / "audit-report.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return summary
