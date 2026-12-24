@@ -95,6 +95,8 @@ def test_pinned_https_connection_connects_to_validated_sockaddr(monkeypatch):
             calls["closed"] = True
 
     class FakeContext:
+        check_hostname = False
+
         def wrap_socket(self, sock, server_hostname):
             calls["sni"] = server_hostname
             return "wrapped-socket"
