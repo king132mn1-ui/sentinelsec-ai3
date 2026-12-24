@@ -125,6 +125,7 @@ def test_pinned_https_connection_connects_to_validated_sockaddr(monkeypatch):
 def test_pinned_https_handler_preserves_tls_hostname_verification(monkeypatch):
     address_info = (socket.AF_INET, socket.SOCK_STREAM, 6, ("93.184.216.34", 443))
     handler = integrations._PinnedHTTPSHandler(address_info)
+    handler._context = ssl.create_default_context()
     captured = {}
 
     def fake_do_open(connection_factory, request, **kwargs):
@@ -147,6 +148,7 @@ def test_pinned_https_handler_preserves_tls_hostname_verification(monkeypatch):
     )
     assert handler.https_open(request) == "ok"
     assert captured["check_hostname"] is None  # preserve SSLContext hostname verification
+    assert captured["context"] is handler._context
     assert captured["context"].check_hostname is True
     assert captured["context"].verify_mode == ssl.CERT_REQUIRED
     assert captured["connection_context"].check_hostname is True
