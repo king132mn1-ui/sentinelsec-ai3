@@ -94,7 +94,7 @@ class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
             ),
             req,
             context=self._context,
-            check_hostname=self._check_hostname,
+            check_hostname=None,  # Let the supplied SSLContext control hostname verification.
         )
 
 
