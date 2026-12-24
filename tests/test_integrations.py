@@ -98,7 +98,7 @@ def test_pinned_https_connection_connects_to_validated_sockaddr(monkeypatch):
             calls["closed"] = True
 
     class FakeContext:
-        check_hostname = False
+        check_hostname = True
         verify_mode = ssl.CERT_REQUIRED
 
         def wrap_socket(self, sock, server_hostname):
@@ -120,3 +120,33 @@ def test_pinned_https_connection_connects_to_validated_sockaddr(monkeypatch):
     assert calls["address"] == ("93.184.216.34", 443)
     assert calls["sni"] == "hooks.example.test"
     assert connection.sock == "wrapped-socket"
+
+
+def test_pinned_https_handler_preserves_tls_hostname_verification(monkeypatch):
+    address_info = (socket.AF_INET, socket.SOCK_STREAM, 6, ("93.184.216.34", 443))
+    handler = integrations._PinnedHTTPSHandler(address_info)
+    captured = {}
+
+    def fake_do_open(connection_factory, request, **kwargs):
+        captured["check_hostname"] = kwargs["check_hostname"]
+        captured["context"] = kwargs["context"]
+        connection = connection_factory(
+            request.host,
+            timeout=3,
+            context=kwargs["context"],
+            check_hostname=kwargs["check_hostname"],
+        )
+        captured["connection_context"] = connection._context
+        return "ok"
+
+    monkeypatch.setattr(handler, "do_open", fake_do_open)
+    request = integrations.urllib.request.Request(
+        "https://hooks.example.test/events",
+        data=b"{}",
+        method="POST",
+    )
+    assert handler.https_open(request) == "ok"
+    assert captured["check_hostname"] is True
+    assert captured["context"].check_hostname is True
+    assert captured["context"].verify_mode == ssl.CERT_REQUIRED
+    assert captured["connection_context"].check_hostname is True
