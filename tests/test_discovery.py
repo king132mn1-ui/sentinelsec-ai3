@@ -1,4 +1,7 @@
-from sentinelsec.discovery import extract_entries, filter_programs, normalize_entry
+import json
+import urllib.error
+
+from sentinelsec.discovery import extract_entries, fetch_feed, filter_programs, normalize_entry
 from sentinelsec.state import mark_seen, unseen
 
 
@@ -28,3 +31,31 @@ def test_filter_and_dedupe():
 def test_unknown_kyc_remains_unknown():
     p = normalize_entry({"id": "z", "maxBounty": 2000, "launchDate": "2026-02-01"})
     assert filter_programs([p], {"minimum_bounty_usd": 1000, "launch_year": 2026})[0].kyc_required is None
+
+
+def test_fetch_feed_retries_and_uses_cache(monkeypatch, tmp_path):
+    cache = tmp_path / "feed.json"
+    payload = [{"id": "ok"}]
+    calls = {"count": 0}
+
+    class Response:
+        status = 200
+        def __enter__(self): return self
+        def __exit__(self, *args): return False
+        def read(self): return json.dumps(payload).encode()
+
+    def flaky(*args, **kwargs):
+        calls["count"] += 1
+        if calls["count"] == 1:
+            raise urllib.error.URLError("temporary")
+        return Response()
+
+    monkeypatch.setattr("urllib.request.urlopen", flaky)
+    assert fetch_feed("https://example.test/feed", retries=2, backoff_seconds=0, cache_path=str(cache)) == payload
+    assert calls["count"] == 2
+
+    def unavailable(*args, **kwargs):
+        raise urllib.error.URLError("offline")
+
+    monkeypatch.setattr("urllib.request.urlopen", unavailable)
+    assert fetch_feed("https://example.test/feed", retries=1, cache_path=str(cache), cache_ttl_seconds=900) == payload

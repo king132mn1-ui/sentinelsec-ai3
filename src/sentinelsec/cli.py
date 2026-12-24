@@ -5,7 +5,7 @@ from pathlib import Path
 
 from sentinelsec.audit import run_source_review
 from sentinelsec.discovery import discover
-from sentinelsec.state import load_state, mark_seen, save_state, unseen
+from sentinelsec.state import changed, load_state, mark_seen, record_history, save_state, unseen
 
 
 def discover_command(args):
@@ -13,12 +13,20 @@ def discover_command(args):
     programs = discover(settings)
     state = load_state(args.state)
     fresh = unseen(programs, state)
+    changed_programs = changed(programs, state)
     Path(args.output).parent.mkdir(parents=True, exist_ok=True)
     Path(args.output).write_text(json.dumps([program.to_dict() for program in fresh], indent=2) + "\n", encoding="utf-8")
     mark_seen(fresh, state)
+    record_history(programs, state)
     state["last_run_utc"] = datetime.now(timezone.utc).isoformat()
+    state["last_run"] = {
+        "candidate_count": len(programs),
+        "new_count": len(fresh),
+        "changed_program_ids": [program.program_id for program in changed_programs],
+        "status": "success",
+    }
     save_state(args.state, state)
-    print(f"Candidates: {len(programs)}; new: {len(fresh)}")
+    print(f"Candidates: {len(programs)}; new: {len(fresh)}; changed: {len(changed_programs)}")
     return 0
 
 

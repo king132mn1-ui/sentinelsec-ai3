@@ -5,5 +5,9 @@
   "exclude_kyc_required": true,
   "exclude_invite_only": true,
   "request_timeout_seconds": 30,
+  "retry_attempts": 3,
+  "retry_backoff_seconds": 1.0,
+  "cache_path": "data/immunefi-cache.json",
+  "cache_ttl_seconds": 900,
   "user_agent": "SentinelSec-AI/0.2"
 }
