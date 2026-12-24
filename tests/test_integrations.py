@@ -146,7 +146,7 @@ def test_pinned_https_handler_preserves_tls_hostname_verification(monkeypatch):
         method="POST",
     )
     assert handler.https_open(request) == "ok"
-    assert captured["check_hostname"] is True
+    assert captured["check_hostname"] is None  # preserve SSLContext hostname verification
     assert captured["context"].check_hostname is True
     assert captured["context"].verify_mode == ssl.CERT_REQUIRED
     assert captured["connection_context"].check_hostname is True
