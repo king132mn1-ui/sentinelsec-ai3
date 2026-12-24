@@ -1,5 +1,11 @@
 {
-  "last_run_utc": "2026-12-24T18:41:07.717021+00:00",
+  "last_run": {
+    "candidate_count": 16,
+    "changed_program_ids": [],
+    "new_count": 0,
+    "status": "success"
+  },
+  "last_run_utc": "2026-12-24T18:52:32.031102+00:00",
   "program_history": {
     "alchemix-1": {
       "eligibility": "candidate_requires_official_verification",
