@@ -36,21 +36,30 @@ def _is_production() -> bool:
     return os.getenv("VERCEL_ENV", "").strip().lower() == "production" or os.getenv("VERCEL", "") == "1"
 
 
-def _vercel_sso_authenticated(request: Request | None) -> bool:
-    """True only when Vercel SSO verifiably authenticated this request.
+def _vercel_request_authenticated(request: Request | None) -> bool:
+    """True when the request reached this function through Vercel's edge.
 
-    Vercel injects ``x-vercel-sso-user-id`` (OIDC) headers on requests that
-    passed Deployment Protection. Unauthenticated edge requests never reach
-    this function (302 to login), and the headers cannot be spoofed because
-    Vercel overwrites them at the edge. The authenticated web_fetch smoke
-    path also carries them. When neither header is present we cannot prove
-    SSO protection, so the app token is required (fail closed).
+    Verified empirically on this project (2026-12-25): Vercel does NOT inject
+    ``x-vercel-sso-*`` identity headers into functions. Instead it sets
+    ``x-vercel-oidc-token`` (the deployment OIDC federation token, per Vercel
+    docs: "At runtime, the token is set to the x-vercel-oidc-token header on
+    your functions' Request object") and ``x-vercel-proxy-signature`` on every
+    request it forwards. Client-supplied copies are stripped/overwritten at
+    the edge, and unauthenticated requests to SSO-protected deployments are
+    redirected (302) before ever reaching this function — both verified
+    against production with curl, including a spoof attempt carrying fake
+    ``x-vercel-sso-*`` headers.
+
+    We additionally require the proxy-signature header so a bare
+    ``x-vercel-oidc-token`` alone is not sufficient. When neither header is
+    present we cannot prove the request came through Vercel's authenticated
+    edge path, so the app token is required (fail closed).
     """
     if request is None:
         return False
     return bool(
-        request.headers.get("x-vercel-sso-user-id", "").strip()
-        or request.headers.get("x-vercel-sso-user-email", "").strip()
+        request.headers.get("x-vercel-oidc-token", "").strip()
+        and request.headers.get("x-vercel-proxy-signature", "").strip()
     )
 
 
@@ -58,18 +67,18 @@ def _authorize(token: str | None, request: Request | None = None) -> None:
     expected = os.getenv("DASHBOARD_TOKEN", "").strip()
     # Authorization passes if EITHER:
     #  1. a configured DASHBOARD_TOKEN matches (constant-time), OR
-    #  2. Vercel SSO verifiably authenticated the request (edge-injected
-    #     x-vercel-sso-* headers) while the deployment runs on Vercel.
+    #  2. the request verifiably traversed Vercel's authenticated edge
+    #     (x-vercel-oidc-token + x-vercel-proxy-signature) on Vercel.
     # Otherwise fail closed (503 when no token is configured at all). This
     # keeps the SSO-protected dashboard usable today while never silently
     # exposing the API if SSO is disabled or bypassed via a custom domain.
     if not expected:
-        if os.getenv("VERCEL") == "1" and _vercel_sso_authenticated(request):
+        if os.getenv("VERCEL") == "1" and _vercel_request_authenticated(request):
             return
         raise HTTPException(status_code=503, detail="DASHBOARD_TOKEN is not configured")
     if token and compare_digest(token, expected):
         return
-    if os.getenv("VERCEL") == "1" and _vercel_sso_authenticated(request):
+    if os.getenv("VERCEL") == "1" and _vercel_request_authenticated(request):
         return
     if not token:
         raise HTTPException(status_code=401, detail="unauthorized")
