@@ -35,6 +35,50 @@ def test_dashboard_reads_real_state_and_reports(tmp_path):
     assert service.supported_chains() == ["Base", "Ethereum"]
 
 
+def test_dashboard_reads_persistent_supabase_records_when_configured(tmp_path):
+    finding = Finding(project="persisted", title="Stored result", severity="high").to_dict()
+
+    class StoreStub:
+        configured = True
+
+        def load_state(self):
+            return {
+                "schema_version": 3,
+                "seen_program_ids": ["p-1"],
+                "program_history": {"p-1": {}},
+                "last_run": {"new_count": 3},
+                "task_queue": [{"task_id": "task-1", "status": "awaiting_authorization"}],
+            }
+
+        def list_programs(self):
+            return [{"program_id": "p-1", "chains": ["Ethereum"]}]
+
+        def list_tasks(self):
+            return [{"task_id": "task-1", "status": "awaiting_authorization"}]
+
+        def list_findings(self):
+            return [finding]
+
+        def list_events(self, **kwargs):
+            return [{"event_id": 1, "kind": "discovery.completed", "payload": {}, "created_at": "2026-12-25T00:00:00Z"}]
+
+        def list_executions(self):
+            return [{"execution_id": "run-1", "status": "success"}]
+
+    service = DashboardService(tmp_path)
+    service.supabase = StoreStub()
+
+    assert service.programs()[0]["program_id"] == "p-1"
+    assert service.tasks()[0]["task_id"] == "task-1"
+    assert service.list_findings()[0].finding_id == finding["finding_id"]
+    assert service.executions()[0]["execution_id"] == "run-1"
+    assert service.logs()[0]["kind"] == "discovery.completed"
+    overview = service.overview()
+    assert overview["programs_seen"] == 1
+    assert overview["new_candidates"] == 3
+    assert overview["findings_by_severity"]["high"] == 1
+
+
 def test_dashboard_tool_status_requires_a_successful_version_probe(monkeypatch, tmp_path):
     monkeypatch.setattr("sentinelsec.dashboard.shutil.which", lambda name: f"/fake/{name}")
     monkeypatch.setattr("sentinelsec.dashboard.subprocess.run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="tool 1.2.3\n"))

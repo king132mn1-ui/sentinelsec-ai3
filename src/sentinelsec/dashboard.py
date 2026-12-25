@@ -15,7 +15,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from sentinelsec.events import log_event
-from sentinelsec.findings import FindingStore
+from sentinelsec.findings import Finding, FindingStore
 from sentinelsec.integrations import webhook_status
 from sentinelsec.supabase_store import SupabaseStore
 
@@ -64,10 +64,21 @@ class DashboardService:
         except OSError:
             return None
 
+    def _stored_state(self) -> dict:
+        if self.supabase.configured:
+            state = self.supabase.load_state()
+            return state if isinstance(state, dict) else {"seen_program_ids": [], "program_history": {}}
+        return self._read_json(self.state_path, {"seen_program_ids": [], "program_history": {}})
+
+    def list_findings(self) -> list[Finding]:
+        if self.supabase.configured:
+            return [Finding.from_dict(item) for item in self.supabase.list_findings()]
+        return self.findings.list()
+
     def overview(self) -> dict:
-        state = self._read_json(self.state_path, {"seen_program_ids": [], "program_history": {}})
-        candidates = self._read_json(self.candidates_path, [])
-        findings = self.findings.list()
+        state = self._stored_state()
+        candidates = self.programs()
+        findings = self.list_findings()
         task_queue = state.get("task_queue", []) if isinstance(state, dict) else []
         task_queue = task_queue if isinstance(task_queue, list) else []
         statuses = ("detected", "candidate", "under_review", "locally_reproduced", "validated", "rejected", "report_ready")
@@ -77,7 +88,7 @@ class DashboardService:
         return {
             "programs_seen": len(state.get("seen_program_ids", [])) if isinstance(state.get("seen_program_ids", []), list) else 0,
             "history_count": len(state.get("program_history", {})) if isinstance(state.get("program_history", {}), dict) else 0,
-            "new_candidates": len(candidates) if isinstance(candidates, list) else 0,
+            "new_candidates": int((state.get("last_run") or {}).get("new_count", len(candidates))) if isinstance(state.get("last_run"), dict) else len(candidates),
             "queued_tasks": sum(1 for item in task_queue if isinstance(item, dict) and item.get("status") not in {"completed", "rejected"}),
             "active_task_id": state.get("active_task_id") if isinstance(state, dict) else None,
             "candidate_report_updated_at": self._report_updated_at(),
@@ -90,8 +101,20 @@ class DashboardService:
         }
 
     def programs(self) -> list:
+        if self.supabase.configured:
+            return self.supabase.list_programs()
         candidates = self._read_json(self.candidates_path, [])
         return candidates if isinstance(candidates, list) else []
+
+    def tasks(self) -> list[dict]:
+        if self.supabase.configured:
+            return self.supabase.list_tasks()
+        state = self._stored_state()
+        tasks = state.get("task_queue", []) if isinstance(state, dict) else []
+        return tasks if isinstance(tasks, list) else []
+
+    def executions(self) -> list[dict]:
+        return self.supabase.list_executions() if self.supabase.configured else []
 
     def supported_chains(self) -> list[str]:
         values = []
@@ -183,6 +206,8 @@ class DashboardService:
         return result
 
     def logs(self, limit: int = 100) -> list[dict]:
+        if self.supabase.configured:
+            return list(reversed(self.supabase.list_events(limit=max(1, min(int(limit), 500)))))
         path = self.root / "data/events.jsonl"
         records = []
         for source in (path.with_suffix(path.suffix + ".1"), path):
@@ -252,8 +277,25 @@ class DashboardService:
             self.run_lock.release()
 
     def update_finding(self, finding_id: str, body: dict) -> dict:
-        finding = self.findings.update_status(finding_id, str(body.get("status", "")), str(body.get("reason", "")))
+        if self.supabase.configured:
+            records = self.supabase.list_findings()
+            stored = next((item for item in records if item.get("finding_id") == finding_id), None)
+            if stored is None:
+                raise KeyError(finding_id)
+            finding = Finding.from_dict(stored)
+            status = str(body.get("status", ""))
+            if status not in {"detected", "candidate", "under_review", "locally_reproduced", "validated", "rejected", "report_ready"}:
+                raise ValueError(f"Unsupported finding status: {status}")
+            if finding.status != status:
+                finding.status = status
+                finding.updated_at = datetime.now(timezone.utc).isoformat()
+                finding.history.append({"status": status, "at": finding.updated_at, "reason": str(body.get("reason", ""))[:2000]})
+            self.supabase.upsert_finding(finding.to_dict())
+        else:
+            finding = self.findings.update_status(finding_id, str(body.get("status", "")), str(body.get("reason", "")))
         log_event("finding.status_changed", {"finding_id": finding.finding_id, "status": finding.status}, self.root / "data/events.jsonl")
+        if self.supabase.configured:
+            self.supabase.record_event("finding.status_changed", {"finding_id": finding.finding_id, "status": finding.status})
         return finding.to_dict()
 
 
@@ -347,8 +389,10 @@ class Handler(BaseHTTPRequestHandler):
             routes = {
                 "/api/overview": self.service.overview,
                 "/api/programs": self.service.programs,
+                "/api/tasks": self.service.tasks,
+                "/api/executions": self.service.executions,
                 "/api/chains": self.service.supported_chains,
-                "/api/findings": lambda: [finding.to_dict() for finding in self.service.findings.list()],
+                "/api/findings": lambda: [finding.to_dict() for finding in self.service.list_findings()],
                 "/api/tools": lambda: self.service.tools(refresh=urlparse(self.path).query == "refresh=1"),
                 "/api/integrations": self.service.integrations,
                 "/api/reports": self.service.reports,
