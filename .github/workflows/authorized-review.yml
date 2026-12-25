@@ -65,6 +65,7 @@ jobs:
           REPO_URL: ${{ inputs.repository_url }}
           SOURCE_COMMIT_SHA: ${{ inputs.source_commit_sha }}
         run: |
+          SOURCE_COMMIT_SHA="$(printf '%s' "$SOURCE_COMMIT_SHA" | tr '[:upper:]' '[:lower:]')"
           mkdir -p target-source
           git -C target-source init
           git -C target-source remote add origin "$REPO_URL"
