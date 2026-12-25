@@ -206,6 +206,87 @@ def _program_id(value: Any) -> str:
     return "program-" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
 
 
+def normalize_github_repository_url(value: Any) -> str | None:
+    """Return a canonical https://github.com/<owner>/<repo> URL or None.
+
+    Organisation-root URLs such as https://github.com/SomeOrg/ have only one
+    path segment and are deliberately rejected: they do not identify an exact
+    repository that could be pinned to a deployed commit.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return None
+    if parsed.scheme != "https" or (parsed.hostname or "").casefold() != "github.com":
+        return None
+    if parsed.username or parsed.password:
+        return None
+    parts = [part for part in parsed.path.split("/") if part]
+    if len(parts) < 2:
+        return None
+    owner, repo = parts[0], parts[1]
+    if repo.endswith(".git"):
+        repo = repo[:-4]
+    if not owner or not repo:
+        return None
+    return f"https://github.com/{owner}/{repo}"
+
+
+def exact_github_repository_urls(values: Any) -> list[str]:
+    """Filter/normalise URLs down to exact GitHub repository URLs, preserving order."""
+    result: list[str] = []
+    for value in values or []:
+        normalized = normalize_github_repository_url(value)
+        if normalized and normalized not in result:
+            result.append(normalized)
+    return result
+
+
+def extract_scope_assets(raw: Any) -> list[dict[str, str]]:
+    """Return the feed's declared scope assets (type/url/title) without trusting them.
+
+    These are leads for official verification only; listing an asset here does
+    not prove it is in scope or that source matches a deployment.
+    """
+    if not isinstance(raw, dict):
+        return []
+    assets = raw.get("assets")
+    result: list[dict[str, str]] = []
+    if isinstance(assets, list):
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            url = str(first(asset, "url", "link") or "").strip()
+            if not url:
+                continue
+            result.append(
+                {
+                    "type": str(asset.get("type") or "").strip(),
+                    "url": url,
+                    "title": str(first(asset, "title", "name") or "").strip(),
+                }
+            )
+    return result
+
+
+def _asset_repository_urls(item: dict[str, Any]) -> list[str]:
+    """Exact GitHub repos declared in raw ``assets``, smart-contract assets first."""
+    smart: list[str] = []
+    other: list[str] = []
+    for asset in extract_scope_assets(item):
+        normalized = normalize_github_repository_url(asset["url"])
+        if not normalized:
+            continue
+        if asset["type"].casefold() == "smart_contract":
+            smart.append(normalized)
+        else:
+            other.append(normalized)
+    return list(dict.fromkeys(smart + other))
+
+
 def normalize_entry(item: dict[str, Any], *, source_url: str = "", source_name: str = "Immunefi") -> Program:
     project = item.get("project") if isinstance(item.get("project"), dict) else {}
     slug = first(item, "slug", "id", "programId", "program_id", "handle")
@@ -214,6 +295,15 @@ def normalize_entry(item: dict[str, Any], *, source_url: str = "", source_name: 
     url = first(item, "url", "link", "website", "websiteUrl", "bountyUrl") or first(project, "url", "website") or ""
     maximum = first(item, "maxBounty", "max_bounty", "maximumBounty", "max_reward", "maxReward", "reward")
     launch = first(item, "launchDate", "launch_date", "createdAt", "created_at", "publishedAt", "published_at")
+    # Top-level fields keep their raw values for transparency, while exact
+    # repositories declared in the feed's assets are appended (normalised).
+    # Queue eligibility (queue.eligible_for_queue) only accepts exact repos.
+    repository_urls = list(
+        dict.fromkeys(
+            strings(first(item, "repositories", "repository", "github", "githubUrl", "github_url"))
+            + _asset_repository_urls(item)
+        )
+    )
     return Program(
         program_id=pid,
         name=str(name).strip(),
@@ -223,7 +313,7 @@ def normalize_entry(item: dict[str, Any], *, source_url: str = "", source_name: 
         kyc_required=as_bool(first(item, "kycRequired", "kyc_required", "requiresKyc", "requires_kyc", "kyc")),
         invite_only=as_bool(first(item, "inviteOnly", "invite_only", "isPrivate", "private")),
         chains=strings(first(item, "chains", "blockchains", "networks")),
-        repository_urls=strings(first(item, "repositories", "repository", "github", "githubUrl", "github_url")),
+        repository_urls=repository_urls,
         eligibility="candidate_requires_official_verification",
         raw=item,
         source_name=source_name,

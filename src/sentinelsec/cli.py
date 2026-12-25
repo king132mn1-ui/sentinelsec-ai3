@@ -12,7 +12,7 @@ from sentinelsec.audit import run_source_review
 from sentinelsec.discovery import discover
 from sentinelsec.events import log_event
 from sentinelsec.integrations import send_webhook
-from sentinelsec.queue import enqueue_candidates, mark_task, next_authorized_task
+from sentinelsec.queue import queue_candidates
 from sentinelsec.state import changed, load_state, mark_seen, record_history, save_state, unseen
 from sentinelsec.supabase_store import SupabaseStore, SupabaseUnavailable
 
@@ -32,7 +32,11 @@ def discover_command(args):
         state = load_state(args.state)
     fresh = unseen(programs, state)
     changed_programs = changed(programs, state)
-    queue_added = enqueue_candidates(fresh, state)
+    # Re-evaluate every filtered candidate on each run (not only unseen ones):
+    # programs recorded as seen before the queue existed must still enter it
+    # once they pass the strict eligibility gate. Deterministic task IDs and
+    # program-ID dedupe keep repeated runs idempotent.
+    queue_added = queue_candidates(programs, state)
     mark_seen(fresh, state)
     record_history(programs, state)
     state["last_run_utc"] = datetime.now(timezone.utc).isoformat()
@@ -63,6 +67,38 @@ def discover_command(args):
     return 0
 
 
+def _program_id_from_scope_url(scope_url: str) -> str:
+    """Best-effort program slug from an Immunefi-style scope URL path."""
+    try:
+        from urllib.parse import urlsplit
+
+        parts = [part for part in urlsplit(scope_url).path.split("/") if part]
+    except ValueError:
+        return ""
+    if not parts:
+        return ""
+    return parts[-1].strip().casefold()
+
+
+def _persist_audit_to_cloud(summary: dict, args) -> dict:
+    """Persist one authorized local review to Supabase when configured.
+
+    Scanner output is stored as unconfirmed (``detected``) findings, never as
+    confirmed vulnerabilities. The matching queue task (deterministic ID from
+    the program slug in the scope URL, when present) is updated in state and
+    re-persisted so the dashboard reflects the completed cycle.
+    """
+    cloud = SupabaseStore()
+    if not cloud.configured:
+        return {"status": "not_configured"}
+    try:
+        program_id = (getattr(args, "program_id", "") or "").strip() or _program_id_from_scope_url(str(summary.get("scope_url") or ""))
+        execution_id = cloud.persist_audit(summary, program_id)
+        return {"status": "persisted", "execution_id": execution_id}
+    except Exception as exc:  # keep local report authoritative; surface failure
+        return {"status": "failed", "reason": str(exc)[:300]}
+
+
 def audit_command(args):
     summary = run_source_review(
         args.source,
@@ -72,8 +108,18 @@ def audit_command(args):
         args.repository_url,
         args.run_build_checks,
     )
+    persistence = _persist_audit_to_cloud(summary, args)
+    summary["cloud_persistence"] = persistence
+    if persistence["status"] == "persisted":
+        summary_path = Path(args.report_dir) / "audit-summary.json"
+        try:
+            summary_path.write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        except OSError:
+            pass
     log_event("audit.completed", {"commit_hash": summary.get("commit_hash", ""), "report_dir": str(args.report_dir)})
     print(f"Report written to {args.report_dir}")
+    if persistence["status"] not in {"not_configured", "persisted"}:
+        print(f"Cloud persistence: {persistence['status']} ({persistence.get('reason', '')})", file=sys.stderr)
     return 0
 
 
@@ -89,6 +135,8 @@ def build_parser():
     audit_parser.add_argument("--source", required=True)
     audit_parser.add_argument("--scope-url", required=True)
     audit_parser.add_argument("--repository-url", default="")
+    audit_parser.add_argument("--program-id", default="", help="Optional discovered program ID whose queue task should be updated after the review.")
+    audit_parser.add_argument("--task-id", default="", help="Optional explicit queue task ID to update after the review.")
     audit_parser.add_argument("--confirm-authorization", action="store_true")
     audit_parser.add_argument(
         "--run-build-checks",
