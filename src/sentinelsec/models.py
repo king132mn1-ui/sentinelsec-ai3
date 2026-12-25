@@ -14,6 +14,8 @@ class Program:
     repository_urls: list[str] = field(default_factory=list)
     eligibility: str = "unverified"
     raw: dict[str, Any] = field(default_factory=dict)
+    source_name: str = ""
+    source_url: str = ""
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

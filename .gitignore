@@ -11,6 +11,9 @@ data/immunefi-cache.json.tmp
 data/findings.json
 data/findings.json.tmp
 data/state.json.bak
+data/events.jsonl*
+data/test_status.json
+data/test_status.json.tmp
 reports/*
 !reports/.gitkeep
 .env

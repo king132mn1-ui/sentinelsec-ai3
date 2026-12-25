@@ -1,5 +1,8 @@
+from __future__ import annotations
+
 import json
 import os
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +18,14 @@ def _load_json(path: Path) -> dict[str, Any]:
     data.setdefault("seen_program_ids", [])
     data.setdefault("program_history", {})
     data.setdefault("last_run_utc", None)
+    if not isinstance(data["seen_program_ids"], list) or not all(isinstance(item, str) for item in data["seen_program_ids"]):
+        raise ValueError("State seen_program_ids must be a list of strings")
+    if not isinstance(data["program_history"], dict) or not all(
+        isinstance(key, str) and isinstance(value, dict) for key, value in data["program_history"].items()
+    ):
+        raise ValueError("State program_history must map program IDs to objects")
+    if data["last_run_utc"] is not None and not isinstance(data["last_run_utc"], str):
+        raise ValueError("State last_run_utc must be a string or null")
     data["schema_version"] = 2
     return data
 
@@ -33,15 +44,39 @@ def load_state(path: str | Path) -> dict[str, Any]:
             raise ValueError(f"State file is corrupt and backup recovery failed: {target}") from backup_error
 
 
+def _atomic_write(target: Path, content: bytes) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    descriptor, temporary_name = tempfile.mkstemp(prefix=f".{target.name}.", suffix=".tmp", dir=target.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            stream.write(content)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary_name, target)
+        try:
+            directory_fd = os.open(target.parent, os.O_RDONLY)
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        except OSError:
+            # Directory fsync is unavailable on some supported platforms, including Windows.
+            pass
+    finally:
+        try:
+            os.unlink(temporary_name)
+        except FileNotFoundError:
+            pass
+
+
 def save_state(path: str | Path, state: dict[str, Any]) -> None:
     target = Path(path)
+    content = (json.dumps(state, indent=2, sort_keys=True) + "\n").encode("utf-8")
     target.parent.mkdir(parents=True, exist_ok=True)
-    temporary = target.with_suffix(target.suffix + ".tmp")
-    temporary.write_text(json.dumps(state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     if target.exists():
         backup = target.with_suffix(target.suffix + ".bak")
-        backup.write_bytes(target.read_bytes())
-    os.replace(temporary, target)
+        _atomic_write(backup, target.read_bytes())
+    _atomic_write(target, content)
 
 
 def _snapshot(program: Any) -> dict[str, Any]:
@@ -54,6 +89,8 @@ def _snapshot(program: Any) -> dict[str, Any]:
         "kyc_required": program.kyc_required,
         "invite_only": program.invite_only,
         "eligibility": program.eligibility,
+        "source_name": getattr(program, "source_name", ""),
+        "source_url": getattr(program, "source_url", ""),
     }
 
 

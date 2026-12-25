@@ -1,12 +1,27 @@
+from __future__ import annotations
+
+import ipaddress
 import json
+import math
+import re
+import socket
 import time
+import unicodedata
 import urllib.error
 import urllib.request
-from datetime import datetime
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from sentinelsec.models import Program
+
+MAX_FEED_BYTES = 25 * 1024 * 1024
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def first(obj: dict[str, Any], *keys: str) -> Any:
@@ -42,42 +57,55 @@ def as_usd(value: Any) -> float | None:
         value = value.replace("$", "").replace(",", "").replace(" USD", "").replace(" usd", "").strip()
     try:
         number = float(value)
-        return number if number >= 0 else None
-    except (TypeError, ValueError):
+        return number if math.isfinite(number) and number >= 0 else None
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
 def date_value(value: Any) -> str:
     if not value:
         return ""
-    if isinstance(value, (int, float)):
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
         try:
-            return datetime.fromtimestamp(value / (1000 if value > 10**11 else 1)).date().isoformat()
+            seconds = value / 1000 if abs(value) > 10**11 else value
+            return datetime.fromtimestamp(seconds, tz=timezone.utc).date().isoformat()
         except (ValueError, OSError, OverflowError):
             return ""
     text = str(value).strip()
-    return text[:10] if len(text) >= 10 else text
+    if not text:
+        return ""
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).date().isoformat()
+    except ValueError:
+        try:
+            return date.fromisoformat(text[:10]).isoformat()
+        except ValueError:
+            return ""
 
 
 def strings(value: Any) -> list[str]:
     if value is None:
         return []
     if isinstance(value, str):
-        return [value]
-    if isinstance(value, list):
-        out = []
+        values = [value]
+    elif isinstance(value, list):
+        values = []
         for item in value:
             if isinstance(item, str):
-                out.append(item)
+                values.append(item)
             elif isinstance(item, dict):
                 v = first(item, "url", "github", "repository", "name")
                 if v:
-                    out.append(str(v))
-        return out
-    if isinstance(value, dict):
+                    values.append(str(v))
+    elif isinstance(value, dict):
         v = first(value, "url", "github", "repository")
-        return [str(v)] if v else []
-    return []
+        values = [str(v)] if v else []
+    else:
+        return []
+    return list(dict.fromkeys(item.strip() for item in values if item.strip()))
 
 
 def extract_entries(payload: Any) -> list[dict[str, Any]]:
@@ -97,26 +125,86 @@ def extract_entries(payload: Any) -> list[dict[str, Any]]:
     raise ValueError("Could not locate program list in feed response")
 
 
-def normalize_entry(item: dict[str, Any]) -> Program:
+def _program_id(value: Any) -> str:
+    normalized = unicodedata.normalize("NFKC", str(value)).strip().casefold()
+    slug = re.sub(r"[^a-z0-9]+", "-", normalized).strip("-")
+    if slug:
+        return slug[:160]
+    import hashlib
+
+    return "program-" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
+
+
+def normalize_entry(item: dict[str, Any], *, source_url: str = "", source_name: str = "Immunefi") -> Program:
     project = item.get("project") if isinstance(item.get("project"), dict) else {}
     slug = first(item, "slug", "id", "programId", "program_id", "handle")
     name = first(item, "name", "title") or first(project, "name", "title") or slug or "Unknown program"
-    pid = str(slug or name).strip().lower().replace(" ", "-")
+    pid = _program_id(slug or name)
     url = first(item, "url", "link", "website", "websiteUrl", "bountyUrl") or first(project, "url", "website") or ""
     maximum = first(item, "maxBounty", "max_bounty", "maximumBounty", "max_reward", "maxReward", "reward")
     launch = first(item, "launchDate", "launch_date", "createdAt", "created_at", "publishedAt", "published_at")
     return Program(
         program_id=pid,
-        name=str(name),
-        url=str(url),
+        name=str(name).strip(),
+        url=str(url).strip(),
         max_bounty_usd=as_usd(maximum),
         launch_date=date_value(launch),
         kyc_required=as_bool(first(item, "kycRequired", "kyc_required", "requiresKyc", "requires_kyc", "kyc")),
         invite_only=as_bool(first(item, "inviteOnly", "invite_only", "isPrivate", "private")),
         chains=strings(first(item, "chains", "blockchains", "networks")),
         repository_urls=strings(first(item, "repositories", "repository", "github", "githubUrl", "github_url")),
+        eligibility="candidate_requires_official_verification",
         raw=item,
+        source_name=source_name,
+        source_url=source_url,
     )
+
+
+def deduplicate_programs(programs: list[Program]) -> list[Program]:
+    """Merge duplicate IDs without replacing known values with unknown feed fields."""
+    result: dict[str, Program] = {}
+    for program in programs:
+        current = result.get(program.program_id)
+        if current is None:
+            result[program.program_id] = program
+            continue
+        for field in ("url", "launch_date"):
+            if not getattr(current, field) and getattr(program, field):
+                setattr(current, field, getattr(program, field))
+        for field in ("max_bounty_usd", "kyc_required", "invite_only"):
+            if getattr(current, field) is None and getattr(program, field) is not None:
+                setattr(current, field, getattr(program, field))
+        current.chains = list(dict.fromkeys(current.chains + program.chains))
+        current.repository_urls = list(dict.fromkeys(current.repository_urls + program.repository_urls))
+        if len(program.raw) > len(current.raw):
+            current.raw = program.raw
+    return list(result.values())
+
+
+def _validate_feed_url(url: str) -> str:
+    try:
+        parsed = urlsplit(url)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+            raise ValueError("Feed URL must be HTTPS and contain no embedded credentials")
+        if parsed.port not in (None, 443) or parsed.fragment:
+            raise ValueError("Feed URL must use HTTPS port 443 and must not contain a fragment")
+        host = parsed.hostname.rstrip(".").lower()
+        if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+            raise ValueError("Feed URL must use a public host")
+        try:
+            addresses = {ipaddress.ip_address(host)}
+        except ValueError:
+            addresses = {
+                ipaddress.ip_address(item[4][0].split("%", 1)[0])
+                for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+            }
+        if not addresses or not all(address.is_global for address in addresses):
+            raise ValueError("Feed URL must resolve only to public addresses")
+        return url
+    except (OSError, ValueError) as exc:
+        if isinstance(exc, ValueError) and str(exc).startswith("Feed URL"):
+            raise
+        raise ValueError("Feed URL must resolve to a public HTTPS host") from exc
 
 
 def _read_cache(path: Path, ttl_seconds: int) -> Any | None:
@@ -124,7 +212,9 @@ def _read_cache(path: Path, ttl_seconds: int) -> Any | None:
         return None
     try:
         cached = json.loads(path.read_text(encoding="utf-8"))
-        age = datetime.now().timestamp() - float(cached["fetched_at_epoch"])
+        age = datetime.now(timezone.utc).timestamp() - float(cached["fetched_at_epoch"])
+        if age < 0:
+            return None
         return cached["payload"] if age <= ttl_seconds else None
     except (OSError, KeyError, TypeError, ValueError, json.JSONDecodeError):
         return None
@@ -134,38 +224,57 @@ def _write_cache(path: Path, payload: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(
-        json.dumps({"fetched_at_epoch": datetime.now().timestamp(), "payload": payload}), encoding="utf-8"
+        json.dumps({"fetched_at_epoch": datetime.now(timezone.utc).timestamp(), "payload": payload}), encoding="utf-8"
     )
     temporary.replace(path)
 
 
-def fetch_feed(url: str, timeout: int = 30, user_agent: str = "SentinelSec-AI/0.2", *, retries: int = 3, backoff_seconds: float = 1.0, cache_path: str | None = None, cache_ttl_seconds: int = 900) -> Any:
+def fetch_feed(
+    url: str,
+    timeout: int = 30,
+    user_agent: str = "SentinelSec-AI/0.2",
+    *,
+    retries: int = 3,
+    backoff_seconds: float = 1.0,
+    cache_path: str | None = None,
+    cache_ttl_seconds: int = 900,
+) -> Any:
+    url = _validate_feed_url(url)
+    if timeout <= 0:
+        raise ValueError("Feed timeout must be positive")
     request = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "application/json"})
+    opener = urllib.request.build_opener(_NoRedirect)
     cache = Path(cache_path) if cache_path else None
+    attempts = max(1, int(retries))
+    backoff = max(0.0, float(backoff_seconds))
     last_error: Exception | None = None
-    for attempt in range(max(1, retries)):
+    for attempt in range(attempts):
         try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                if response.status != 200:
+            with opener.open(request, timeout=timeout) as response:
+                if response.status < 200 or response.status >= 300:
                     raise RuntimeError(f"Feed returned HTTP {response.status}")
-                payload = json.loads(response.read().decode("utf-8"))
+                body = response.read(MAX_FEED_BYTES + 1)
+                if len(body) > MAX_FEED_BYTES:
+                    raise ValueError("Feed response exceeds the 25 MiB limit")
+                payload = json.loads(body.decode("utf-8"))
                 if cache:
                     _write_cache(cache, payload)
                 return payload
-        except (OSError, ValueError, urllib.error.URLError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError, RuntimeError, urllib.error.URLError, json.JSONDecodeError) as exc:
             last_error = exc
-            if attempt + 1 < max(1, retries):
-                time.sleep(backoff_seconds * (2**attempt))
+            if attempt + 1 < attempts:
+                time.sleep(backoff * (2**attempt))
     if cache:
         fallback = _read_cache(cache, cache_ttl_seconds)
         if fallback is not None:
             return fallback
-    raise RuntimeError(f"Unable to fetch discovery feed after {max(1, retries)} attempts: {last_error}") from last_error
+    raise RuntimeError(f"Unable to fetch discovery feed after {attempts} attempts: {last_error}") from last_error
 
 
 def filter_programs(programs: list[Program], settings: dict[str, Any]) -> list[Program]:
-    minimum = float(settings.get("minimum_bounty_usd", 0))
-    year = str(settings.get("launch_year", ""))
+    minimum = float(settings.get("minimum_bounty_usd", 0) or 0)
+    year_setting = settings.get("launch_year")
+    year = str(year_setting) if year_setting not in (None, "", 0) else ""
     selected = []
     for program in programs:
         if program.max_bounty_usd is None or program.max_bounty_usd < minimum:
@@ -178,12 +287,15 @@ def filter_programs(programs: list[Program], settings: dict[str, Any]) -> list[P
             continue
         program.eligibility = "candidate_requires_official_verification"
         selected.append(program)
-    return sorted(selected, key=lambda p: (p.max_bounty_usd or 0, p.name), reverse=True)
+    return sorted(selected, key=lambda p: (p.max_bounty_usd or 0, p.name.casefold()), reverse=True)
 
 
 def discover(settings: dict[str, Any]) -> list[Program]:
+    feed_url = settings.get("feed_url")
+    if not isinstance(feed_url, str) or not feed_url.strip():
+        raise ValueError("Discovery configuration must contain a feed_url")
     payload = fetch_feed(
-        settings["feed_url"],
+        feed_url,
         int(settings.get("request_timeout_seconds", 30)),
         str(settings.get("user_agent", "SentinelSec-AI/0.2")),
         retries=int(settings.get("retry_attempts", 3)),
@@ -191,4 +303,8 @@ def discover(settings: dict[str, Any]) -> list[Program]:
         cache_path=settings.get("cache_path"),
         cache_ttl_seconds=int(settings.get("cache_ttl_seconds", 900)),
     )
-    return filter_programs([normalize_entry(x) for x in extract_entries(payload)], settings)
+    programs = [
+        normalize_entry(item, source_url=feed_url, source_name=str(settings.get("source_name", "Immunefi")))
+        for item in extract_entries(payload)
+    ]
+    return filter_programs(deduplicate_programs(programs), settings)

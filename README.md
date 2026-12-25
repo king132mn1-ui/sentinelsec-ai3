@@ -9,12 +9,13 @@ Use only public bounty programs and repositories explicitly listed in scope or c
 ## Quick start
 
 ```bash
-python3 -m venv .venv
-. .venv/bin/activate
-python -m pip install -e ".[dev]"
-pytest -q
+python scripts/project.py setup
+python scripts/project.py test
 python -m sentinelsec discover
+python scripts/project.py dashboard
 ```
+
+The helper uses the repository's `.venv` on both Windows and Linux. On Windows, use `py -3 scripts\project.py setup` if `python` is not the Python 3 launcher. Manual virtual-environment setup is also supported.
 
 Discovery reads `config/settings.json`, writes new candidates to `reports/candidates.json`, and persists resumable state to `data/state.json`. The second run does not reprocess already-seen program IDs. The local feed cache is stored in `data/immunefi-cache.json` and is ignored by Git.
 
@@ -40,10 +41,12 @@ python -m sentinelsec audit \
 The command validates HTTPS URLs, records the repository URL and checked-out commit when available, and runs applicable local tools:
 
 - Solidity: Slither when Solidity files are present.
-- Foundry: `forge test -vv` when `foundry.toml` exists.
-- Rust/Solana/Anchor: Cargo tests, Clippy with warnings denied, rustfmt check, and Cargo Audit for root or nested Cargo manifests when available. Anchor.toml is recorded as project context; this is not a Solana validator, deployment, or program-test harness.
+- Foundry: build/tests are skipped by default even when `foundry.toml` exists.
+- Rust/Solana/Anchor: rustfmt check is run when a Cargo manifest is found; cargo tests, Clippy, Cargo Audit, Forge tests, and Anchor tests are opt-in with `--run-build-checks` because they may compile or execute target code. Anchor.toml is recorded as project context; this is not a Solana validator, deployment, or program-test harness.
 
 Missing tools, failed builds, timeouts, and non-zero exits are recorded as tool results. They are not converted into vulnerability claims. Run untrusted target builds in a disposable environment without GitHub credentials or production secrets.
+
+On Linux ARM64, `python scripts/install-tools.py` installs only the versions verified for that host: Slither 0.11.6, solc 0.8.31 (pinned SHA-256), Echidna 2.4.0 (GitHub release SHA-256), and cargo-audit 0.23.0. `python scripts/install-tools.py --check-only` verifies versions without changes. The installer deliberately does not install Foundry, Solana CLI, Anchor, or Mythril where native compatibility is unconfirmed; the audit report will record unavailable tools rather than treating them as passed.
 
 ## Reports
 
@@ -51,14 +54,14 @@ Discovery reports are JSON candidate records containing bounty, launch, KYC, inv
 
 ## Local dashboard
 
-The repository includes a local dashboard backed by the real JSON state and reports; it does not display synthetic metrics:
+The repository includes a local dashboard backed by the real JSON state and reports; it does not display synthetic metrics. To create a local venv and install the app, use `python scripts/project.py setup`, then:
 
 ```bash
 sentinelsec-dashboard
 # open http://127.0.0.1:8787
 ```
 
-It shows discovery counts, current candidates, official links when the feed provides them, tool availability, reports, and persisted findings. The **Run discovery** action invokes the normal CLI with a single-process lock. Finding status changes are written to `data/findings.json` with a status history. External authorized audits are intentionally not started by a browser button because scope and authorization must be independently verified first. The dashboard has no user login and is strictly loopback-only: startup rejects non-loopback bind addresses, and requests require a local Host. State-changing API calls require a same-origin `Origin`, same-origin Fetch Metadata when supplied, and JSON content type. Security headers and no-store caching are applied. Do not expose it through a reverse proxy, tunnel, or network interface; it is designed for one trusted local operator, not multi-user hosting.
+It shows discovery counts, current candidates, official links when the feed provides them, verified tool versions, reports, persisted findings, local repository metadata, and test status. GitHub credentials are not read and remote workflow runs are not queried. The **Run discovery** action invokes the normal CLI with a single-process lock. Finding status changes are written to `data/findings.json` with a status history. External authorized audits are intentionally not started by a browser button because scope and authorization must be independently verified first. The dashboard has no user login and is strictly loopback-only: startup rejects non-loopback bind addresses, and requests require a local Host. State-changing API calls require a same-origin `Origin`, same-origin Fetch Metadata when supplied, and JSON content type. Security headers and no-store caching are applied. Do not expose it through a reverse proxy, tunnel, or network interface; it is designed for one trusted local operator, not multi-user hosting.
 
 ## API keys, secrets, and webhooks
 
@@ -70,7 +73,7 @@ An optional **outgoing** discovery webhook is supported. Set `SENTINELSEC_WEBHOO
 
 - **SentinelSec Discovery** supports manual `workflow_dispatch` and a weekly schedule. It installs the package, runs tests, fetches discovery data, persists state, and uploads `discovery-results`.
 - **Authorized Source Review** accepts an HTTPS repository URL, official scope URL, and an explicit authorization confirmation. It validates URLs, clones the authorized source, installs Slither/Foundry/Rust tooling on the runner, runs local review, and uploads `authorized-source-review`.
-- **SentinelSec Tests** runs on pull requests, pushes to `main`, and manual dispatch. It installs the package, runs the full test suite, and compiles Python modules.
+- **SentinelSec Tests** runs on pull requests, pushes to `main`, and manual dispatch. Its CI matrix covers Ubuntu and Windows with Python 3.11 and 3.14; it installs the package, runs the full test suite, and compiles Python modules.
 
 Workflow permissions are least-privilege per job. The discovery workflow needs `contents: write` only to persist its state; the authorized review workflow uses `contents: read`. No workflow sends transactions or submits reports. The authorized review job must not be given repository secrets; run third-party build scripts only in a disposable, credential-free environment.
 
@@ -93,4 +96,4 @@ The test suite covers feed normalization, unknown KYC behavior, retry/cache beha
 
 ## Explicit limitations
 
-This repository includes a local dashboard, CLI, and GitHub Actions workflows. It does not claim complete Solana validator/Anchor integration, automatic exploit validation, guaranteed vulnerability discovery, production fork testing, or automatic disclosure. Every potential finding requires scope verification, local reproduction, evidence review, and human approval.
+See [README.ar.md](README.ar.md) for Arabic setup and operations guidance. This repository includes a local dashboard, CLI, and GitHub Actions workflows. It does not claim complete Solana validator/Anchor integration, automatic exploit validation, guaranteed vulnerability discovery, production fork testing, or automatic disclosure. Every potential finding requires scope verification, local reproduction, evidence review, and human approval.
