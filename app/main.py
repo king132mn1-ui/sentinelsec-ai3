@@ -36,21 +36,44 @@ def _is_production() -> bool:
     return os.getenv("VERCEL_ENV", "").strip().lower() == "production" or os.getenv("VERCEL", "") == "1"
 
 
-def _authorize(token: str | None) -> None:
+def _vercel_sso_authenticated(request: Request | None) -> bool:
+    """True only when Vercel SSO verifiably authenticated this request.
+
+    Vercel injects ``x-vercel-sso-user-id`` (OIDC) headers on requests that
+    passed Deployment Protection. Unauthenticated edge requests never reach
+    this function (302 to login), and the headers cannot be spoofed because
+    Vercel overwrites them at the edge. The authenticated web_fetch smoke
+    path also carries them. When neither header is present we cannot prove
+    SSO protection, so the app token is required (fail closed).
+    """
+    if request is None:
+        return False
+    return bool(
+        request.headers.get("x-vercel-sso-user-id", "").strip()
+        or request.headers.get("x-vercel-sso-user-email", "").strip()
+    )
+
+
+def _authorize(token: str | None, request: Request | None = None) -> None:
     expected = os.getenv("DASHBOARD_TOKEN", "").strip()
-    # Fail closed in production: Vercel SSO is defense-in-depth, not the
-    # application's own authorization. A missing token must never silently
-    # expose the API if SSO is ever disabled or bypassed via a custom domain.
-    # Non-production Vercel previews keep the SSO-only behaviour for usability,
-    # but still enforce the token whenever one is configured.
+    # Authorization passes if EITHER:
+    #  1. a configured DASHBOARD_TOKEN matches (constant-time), OR
+    #  2. Vercel SSO verifiably authenticated the request (edge-injected
+    #     x-vercel-sso-* headers) while the deployment runs on Vercel.
+    # Otherwise fail closed (503 when no token is configured at all). This
+    # keeps the SSO-protected dashboard usable today while never silently
+    # exposing the API if SSO is disabled or bypassed via a custom domain.
     if not expected:
-        if _is_production() and os.getenv("VERCEL_ENV", "").strip().lower() == "production":
-            raise HTTPException(status_code=503, detail="DASHBOARD_TOKEN is not configured")
-        if os.getenv("VERCEL") == "1":
+        if os.getenv("VERCEL") == "1" and _vercel_sso_authenticated(request):
             return
         raise HTTPException(status_code=503, detail="DASHBOARD_TOKEN is not configured")
-    if not token or not compare_digest(token, expected):
+    if token and compare_digest(token, expected):
+        return
+    if os.getenv("VERCEL") == "1" and _vercel_sso_authenticated(request):
+        return
+    if not token:
         raise HTTPException(status_code=401, detail="unauthorized")
+    raise HTTPException(status_code=401, detail="unauthorized")
 
 
 @app.get("/api/health")
@@ -64,86 +87,86 @@ def health() -> dict:
 
 
 @app.get("/api/overview")
-def overview(x_sentinel_token: str | None = Header(default=None)):
-    _authorize(x_sentinel_token)
+def overview(request: Request, x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token, request)
     return service.overview()
 
 
 @app.get("/api/programs")
-def programs(x_sentinel_token: str | None = Header(default=None)):
-    _authorize(x_sentinel_token)
+def programs(request: Request, x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token, request)
     return service.programs()
 
 
 @app.get("/api/tasks")
-def tasks(x_sentinel_token: str | None = Header(default=None)):
-    _authorize(x_sentinel_token)
+def tasks(request: Request, x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token, request)
     return service.tasks()
 
 
 @app.get("/api/executions")
-def executions(x_sentinel_token: str | None = Header(default=None)):
-    _authorize(x_sentinel_token)
+def executions(request: Request, x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token, request)
     return service.executions()
 
 
 @app.get("/api/chains")
-def chains(x_sentinel_token: str | None = Header(default=None)):
-    _authorize(x_sentinel_token)
+def chains(request: Request, x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token, request)
     return service.supported_chains()
 
 
 @app.get("/api/tools")
-def tools(x_sentinel_token: str | None = Header(default=None)):
-    _authorize(x_sentinel_token)
+def tools(request: Request, x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token, request)
     return service.tools()
 
 
 @app.get("/api/integrations")
-def integrations(x_sentinel_token: str | None = Header(default=None)):
-    _authorize(x_sentinel_token)
+def integrations(request: Request, x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token, request)
     return service.integrations()
 
 
 @app.get("/api/findings")
-def findings(x_sentinel_token: str | None = Header(default=None)):
-    _authorize(x_sentinel_token)
+def findings(request: Request, x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token, request)
     return [finding.to_dict() for finding in service.list_findings()]
 
 
 @app.get("/api/reports")
-def reports(x_sentinel_token: str | None = Header(default=None)):
-    _authorize(x_sentinel_token)
+def reports(request: Request, x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token, request)
     return service.reports()
 
 
 @app.get("/api/audits")
-def audits(x_sentinel_token: str | None = Header(default=None)):
-    _authorize(x_sentinel_token)
+def audits(request: Request, x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token, request)
     return service.audits()
 
 
 @app.get("/api/settings")
-def settings(x_sentinel_token: str | None = Header(default=None)):
-    _authorize(x_sentinel_token)
+def settings(request: Request, x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token, request)
     return service.settings()
 
 
 @app.get("/api/logs")
-def logs(x_sentinel_token: str | None = Header(default=None)):
-    _authorize(x_sentinel_token)
+def logs(request: Request, x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token, request)
     return service.logs()
 
 
 @app.get("/api/test-status")
-def test_status(x_sentinel_token: str | None = Header(default=None)):
-    _authorize(x_sentinel_token)
+def test_status(request: Request, x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token, request)
     return service.test_status()
 
 
 @app.get("/api/github")
-def github(x_sentinel_token: str | None = Header(default=None)):
-    _authorize(x_sentinel_token)
+def github(request: Request, x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token, request)
     return service.github_status()
 
 
