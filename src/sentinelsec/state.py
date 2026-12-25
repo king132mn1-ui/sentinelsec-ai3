@@ -8,16 +8,26 @@ from typing import Any
 
 
 def _default_state() -> dict[str, Any]:
-    return {"schema_version": 2, "seen_program_ids": [], "program_history": {}, "last_run_utc": None}
+    return {
+        "schema_version": 3,
+        "seen_program_ids": [],
+        "program_history": {},
+        "last_run_utc": None,
+        "task_queue": [],
+        "active_task_id": None,
+    }
 
 
 def _load_json(path: Path) -> dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or data.get("schema_version") not in {1, 2}:
+    original_schema_version = data.get("schema_version") if isinstance(data, dict) else None
+    if not isinstance(data, dict) or original_schema_version not in {1, 2, 3}:
         raise ValueError("Unsupported state file format")
     data.setdefault("seen_program_ids", [])
     data.setdefault("program_history", {})
     data.setdefault("last_run_utc", None)
+    data.setdefault("task_queue", [])
+    data.setdefault("active_task_id", None)
     if not isinstance(data["seen_program_ids"], list) or not all(isinstance(item, str) for item in data["seen_program_ids"]):
         raise ValueError("State seen_program_ids must be a list of strings")
     if not isinstance(data["program_history"], dict) or not all(
@@ -26,7 +36,15 @@ def _load_json(path: Path) -> dict[str, Any]:
         raise ValueError("State program_history must map program IDs to objects")
     if data["last_run_utc"] is not None and not isinstance(data["last_run_utc"], str):
         raise ValueError("State last_run_utc must be a string or null")
-    data["schema_version"] = 2
+    if not isinstance(data["task_queue"], list) or not all(isinstance(item, dict) for item in data["task_queue"]):
+        raise ValueError("State task_queue must be a list of objects")
+    if data["active_task_id"] is not None and not isinstance(data["active_task_id"], str):
+        raise ValueError("State active_task_id must be a string or null")
+    # Preserve the established v1 -> v2 migration contract. New state files
+    # use v3 for queue fields, while already-versioned files keep their
+    # schema marker when read.
+    if original_schema_version == 1:
+        data["schema_version"] = 2
     return data
 
 

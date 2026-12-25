@@ -1,11 +1,32 @@
 {
+  "active_task_id": null,
   "last_run": {
     "candidate_count": 16,
-    "changed_program_ids": [],
+    "changed_program_ids": [
+      "lido-lend",
+      "metric",
+      "rysk-finance",
+      "alchemix-1",
+      "zest-protocol-v2",
+      "hermetica",
+      "gmtrade",
+      "plether",
+      "twyne",
+      "dawn",
+      "audit-comp-polyester",
+      "audit-comp-folks-finance-staking-contracts",
+      "audit-comp-intmax-v3",
+      "audit-comp-quantus",
+      "audit-comp-firelight-1",
+      "sp1"
+    ],
     "new_count": 0,
+    "queue_added": 0,
+    "source_name": "Immunefi",
+    "source_url": "https://immunefi.com/public-api/bounties.json",
     "status": "success"
   },
-  "last_run_utc": "2026-12-24T18:52:32.031102+00:00",
+  "last_run_utc": "2026-12-25T13:58:06.634015+00:00",
   "program_history": {
     "alchemix-1": {
       "eligibility": "candidate_requires_official_verification",
@@ -15,7 +36,9 @@
       "max_bounty_usd": 150000.0,
       "name": "alchemix-1",
       "program_id": "alchemix-1",
-      "program_url": "https://alchemix.fi/"
+      "program_url": "https://alchemix.fi/",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "audit-comp-firelight-1": {
       "eligibility": "candidate_requires_official_verification",
@@ -25,7 +48,9 @@
       "max_bounty_usd": 20000.0,
       "name": "audit-comp-firelight-1",
       "program_id": "audit-comp-firelight-1",
-      "program_url": ""
+      "program_url": "",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "audit-comp-folks-finance-staking-contracts": {
       "eligibility": "candidate_requires_official_verification",
@@ -35,7 +60,9 @@
       "max_bounty_usd": 25000.0,
       "name": "audit-comp-folks-finance-staking-contracts",
       "program_id": "audit-comp-folks-finance-staking-contracts",
-      "program_url": "https://folks.finance"
+      "program_url": "https://folks.finance",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "audit-comp-intmax-v3": {
       "eligibility": "candidate_requires_official_verification",
@@ -45,7 +72,9 @@
       "max_bounty_usd": 21000.0,
       "name": "audit-comp-intmax-v3",
       "program_id": "audit-comp-intmax-v3",
-      "program_url": "https://intmax.io/"
+      "program_url": "https://intmax.io/",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "audit-comp-polyester": {
       "eligibility": "candidate_requires_official_verification",
@@ -55,7 +84,9 @@
       "max_bounty_usd": 25000.0,
       "name": "audit-comp-polyester",
       "program_id": "audit-comp-polyester",
-      "program_url": "https://polyester.com"
+      "program_url": "https://polyester.com",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "audit-comp-quantus": {
       "eligibility": "candidate_requires_official_verification",
@@ -65,7 +96,9 @@
       "max_bounty_usd": 20000.0,
       "name": "audit-comp-quantus",
       "program_id": "audit-comp-quantus",
-      "program_url": ""
+      "program_url": "",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "dawn": {
       "eligibility": "candidate_requires_official_verification",
@@ -75,7 +108,9 @@
       "max_bounty_usd": 50000.0,
       "name": "dawn",
       "program_id": "dawn",
-      "program_url": "https://app.infrastructure.finance/"
+      "program_url": "https://app.infrastructure.finance/",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "gmtrade": {
       "eligibility": "candidate_requires_official_verification",
@@ -85,7 +120,9 @@
       "max_bounty_usd": 100000.0,
       "name": "gmtrade",
       "program_id": "gmtrade",
-      "program_url": "https://gmtrade.xyz"
+      "program_url": "https://gmtrade.xyz",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "hermetica": {
       "eligibility": "candidate_requires_official_verification",
@@ -95,7 +132,9 @@
       "max_bounty_usd": 100000.0,
       "name": "hermetica",
       "program_id": "hermetica",
-      "program_url": "https://hermetica.fi/"
+      "program_url": "https://hermetica.fi/",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "lido-lend": {
       "eligibility": "candidate_requires_official_verification",
@@ -105,7 +144,9 @@
       "max_bounty_usd": 2000000.0,
       "name": "lido-lend",
       "program_id": "lido-lend",
-      "program_url": "https://lend.lido.fi"
+      "program_url": "https://lend.lido.fi",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "metric": {
       "eligibility": "candidate_requires_official_verification",
@@ -115,7 +156,9 @@
       "max_bounty_usd": 500000.0,
       "name": "metric",
       "program_id": "metric",
-      "program_url": "https://www.metric.xyz"
+      "program_url": "https://www.metric.xyz",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "plether": {
       "eligibility": "candidate_requires_official_verification",
@@ -125,7 +168,9 @@
       "max_bounty_usd": 80000.0,
       "name": "plether",
       "program_id": "plether",
-      "program_url": "https://plether.com"
+      "program_url": "https://plether.com",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "rysk-finance": {
       "eligibility": "candidate_requires_official_verification",
@@ -135,7 +180,9 @@
       "max_bounty_usd": 150000.0,
       "name": "rysk-finance",
       "program_id": "rysk-finance",
-      "program_url": "https://rysk.finance"
+      "program_url": "https://rysk.finance",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "sp1": {
       "eligibility": "candidate_requires_official_verification",
@@ -145,7 +192,9 @@
       "max_bounty_usd": 15000.0,
       "name": "sp1",
       "program_id": "sp1",
-      "program_url": "https://docs.succinct.xyz/docs/sp1/introduction"
+      "program_url": "https://docs.succinct.xyz/docs/sp1/introduction",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "twyne": {
       "eligibility": "candidate_requires_official_verification",
@@ -155,7 +204,9 @@
       "max_bounty_usd": 50000.0,
       "name": "twyne",
       "program_id": "twyne",
-      "program_url": "https://twyne.xyz/"
+      "program_url": "https://twyne.xyz/",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     },
     "zest-protocol-v2": {
       "eligibility": "candidate_requires_official_verification",
@@ -165,7 +216,9 @@
       "max_bounty_usd": 100000.0,
       "name": "zest-protocol-v2",
       "program_id": "zest-protocol-v2",
-      "program_url": ""
+      "program_url": "",
+      "source_name": "Immunefi",
+      "source_url": "https://immunefi.com/public-api/bounties.json"
     }
   },
   "schema_version": 2,
@@ -186,5 +239,6 @@
     "sp1",
     "twyne",
     "zest-protocol-v2"
-  ]
+  ],
+  "task_queue": []
 }

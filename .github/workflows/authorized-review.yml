@@ -7,6 +7,10 @@ on:
         description: HTTPS Git URL explicitly listed in bounty scope
         required: true
         type: string
+      source_commit_sha:
+        description: Exact 40-character source commit matching the deployed version
+        required: true
+        type: string
       official_scope_url:
         description: Official bounty program scope URL
         required: true
@@ -39,23 +43,43 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-      - name: Validate URLs
+      - name: Validate inputs
         env:
           REPO_URL: ${{ inputs.repository_url }}
+          SOURCE_COMMIT_SHA: ${{ inputs.source_commit_sha }}
           SCOPE_URL: ${{ inputs.official_scope_url }}
         run: |
           python - <<'PY'
           import os
+          import re
           from urllib.parse import urlparse
           for name in ("REPO_URL", "SCOPE_URL"):
               u = urlparse(os.environ[name])
               if u.scheme != "https" or not u.netloc or u.username or u.password:
                   raise SystemExit(f"{name} must be an HTTPS URL without embedded credentials")
+          if not re.fullmatch(r"[0-9a-fA-F]{40}", os.environ["SOURCE_COMMIT_SHA"]):
+              raise SystemExit("SOURCE_COMMIT_SHA must be an exact 40-character Git commit SHA")
           PY
-      - name: Clone authorized source
+      - name: Fetch exact authorized source commit
         env:
           REPO_URL: ${{ inputs.repository_url }}
-        run: git clone --depth 1 --no-tags "$REPO_URL" target-source
+          SOURCE_COMMIT_SHA: ${{ inputs.source_commit_sha }}
+        run: |
+          SOURCE_COMMIT_SHA="$(printf '%s' "$SOURCE_COMMIT_SHA" | tr '[:upper:]' '[:lower:]')"
+          mkdir -p target-source
+          git -C target-source init
+          git -C target-source remote add origin "$REPO_URL"
+          git -C target-source fetch --depth 1 origin "$SOURCE_COMMIT_SHA"
+          git -C target-source checkout --detach FETCH_HEAD
+          ACTUAL_SHA="$(git -C target-source rev-parse HEAD)"
+          test "$ACTUAL_SHA" = "$SOURCE_COMMIT_SHA"
+          mkdir -p reports/audit
+          printf 'repository=%s\nexpected_commit=%s\nactual_commit=%s\n' "$REPO_URL" "$SOURCE_COMMIT_SHA" "$ACTUAL_SHA" > reports/audit/source-metadata.txt
+          {
+            echo "### Pinned source"
+            echo "- Repository: $REPO_URL"
+            echo "- Commit: $ACTUAL_SHA"
+          } >> "$GITHUB_STEP_SUMMARY"
       - name: Run local review
         env:
           REPO_URL: ${{ inputs.repository_url }}
