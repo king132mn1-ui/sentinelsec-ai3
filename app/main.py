@@ -19,6 +19,10 @@ app = FastAPI(title="SentinelSec AI Dashboard", docs_url=None, redoc_url=None)
 
 def _authorize(token: str | None) -> None:
     expected = os.getenv("DASHBOARD_TOKEN", "").strip()
+    # The Vercel project is protected by SSO. A token is still required when
+    # the app is moved to a custom/public domain or when explicitly configured.
+    if not expected and os.getenv("VERCEL") == "1":
+        return
     if not expected:
         raise HTTPException(status_code=503, detail="DASHBOARD_TOKEN is not configured")
     if token != expected:
