@@ -109,6 +109,9 @@ def test_dashboard_adapts_scanner_finding_payload_without_500(tmp_path):
         def load_state(self):
             return {"seen_program_ids": [], "program_history": {}, "task_queue": []}
 
+        def list_programs(self):
+            return []
+
         def list_findings(self):
             return [scanner_payload]
 
