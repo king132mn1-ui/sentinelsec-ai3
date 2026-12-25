@@ -95,7 +95,7 @@ def _fake_request(headers):
     return SimpleNamespace(headers=headers)
 
 
-def test_auth_fails_closed_without_token_or_sso(monkeypatch):
+def test_auth_fails_closed_without_token_or_vercel_edge(monkeypatch):
     import main as prod_main
 
     monkeypatch.setenv("VERCEL", "1")
@@ -106,14 +106,37 @@ def test_auth_fails_closed_without_token_or_sso(monkeypatch):
     assert getattr(exc_info.value, "status_code", None) == 503
 
 
-def test_auth_allows_vercel_sso_authenticated_request(monkeypatch):
+def test_auth_allows_vercel_edge_authenticated_request(monkeypatch):
     import main as prod_main
 
     monkeypatch.setenv("VERCEL", "1")
     monkeypatch.setenv("VERCEL_ENV", "production")
     monkeypatch.delenv("DASHBOARD_TOKEN", raising=False)
-    # Edge-injected SSO identity proves Deployment Protection authenticated.
-    prod_main._authorize(None, _fake_request({"x-vercel-sso-user-id": "user-123"}))
+    # Vercel sets both headers on every request it forwards to a function
+    # (verified empirically; x-vercel-sso-* identity headers do not exist).
+    prod_main._authorize(
+        None,
+        _fake_request(
+            {
+                "x-vercel-oidc-token": "oidc-value",
+                "x-vercel-proxy-signature": "sig-value",
+            }
+        ),
+    )
+
+
+def test_auth_rejects_partial_vercel_headers(monkeypatch):
+    import main as prod_main
+
+    monkeypatch.setenv("VERCEL", "1")
+    monkeypatch.setenv("VERCEL_ENV", "production")
+    monkeypatch.delenv("DASHBOARD_TOKEN", raising=False)
+    # OIDC token alone (no proxy signature) must not be sufficient.
+    with pytest.raises(Exception) as exc_info:
+        prod_main._authorize(
+            None, _fake_request({"x-vercel-oidc-token": "oidc-value"})
+        )
+    assert getattr(exc_info.value, "status_code", None) == 503
 
 
 def test_configured_token_is_enforced_with_compare_digest(monkeypatch):
