@@ -71,7 +71,7 @@ It shows discovery counts, current candidates, official links when the feed prov
 
 `app/main.py` serves the same dashboard read-only on Vercel (`https://sentinelsec-ai3.vercel.app/`). It reads programs, tasks, executions, findings, and events from Supabase when `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` are configured server-side, and falls back to local files otherwise. The **Task queue** view shows persisted tasks (starting at `awaiting_authorization`) and recent executions; it never starts an external audit.
 
-Authentication is fail-closed in production: set `DASHBOARD_TOKEN` in the Vercel Production environment and send it as the `X-Sentinel-Token` header. Without a token, production APIs return `503` instead of silently relying on Vercel SSO alone (SSO remains defense-in-depth). Preview deployments enforce the token whenever one is configured. Security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, CSP, `Cache-Control: no-store`) are applied to every response.
+Authentication accepts either a matching `DASHBOARD_TOKEN` (sent as the `X-Sentinel-Token` header, compared in constant time) or a request that Vercel SSO verifiably authenticated (edge-injected `x-vercel-sso-*` identity headers). With neither, APIs fail closed (`503` when no token is configured, `401` on mismatch) — so disabling SSO or bypassing it via a custom domain cannot silently expose the API. Set `DASHBOARD_TOKEN` in the Vercel Production environment for token-based access. Security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, CSP, `Cache-Control: no-store`) are applied to every response.
 
 ## API keys, secrets, and webhooks
 

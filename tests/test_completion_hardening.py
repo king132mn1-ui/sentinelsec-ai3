@@ -91,35 +91,38 @@ def test_resolver_rejects_localhost():
         _validate_feed_url("https://localhost/feed")
 
 
-def test_production_auth_fails_closed_without_token(monkeypatch):
-    import importlib
+def _fake_request(headers):
+    return SimpleNamespace(headers=headers)
 
+
+def test_auth_fails_closed_without_token_or_sso(monkeypatch):
     import main as prod_main
 
     monkeypatch.setenv("VERCEL", "1")
     monkeypatch.setenv("VERCEL_ENV", "production")
     monkeypatch.delenv("DASHBOARD_TOKEN", raising=False)
     with pytest.raises(Exception) as exc_info:
-        prod_main._authorize(None)
+        prod_main._authorize(None, _fake_request({}))
     assert getattr(exc_info.value, "status_code", None) == 503
 
 
-def test_preview_auth_allows_sso_only_when_no_token(monkeypatch):
+def test_auth_allows_vercel_sso_authenticated_request(monkeypatch):
     import main as prod_main
 
     monkeypatch.setenv("VERCEL", "1")
-    monkeypatch.setenv("VERCEL_ENV", "preview")
+    monkeypatch.setenv("VERCEL_ENV", "production")
     monkeypatch.delenv("DASHBOARD_TOKEN", raising=False)
-    # Should not raise.
-    prod_main._authorize(None)
+    # Edge-injected SSO identity proves Deployment Protection authenticated.
+    prod_main._authorize(None, _fake_request({"x-vercel-sso-user-id": "user-123"}))
 
 
 def test_configured_token_is_enforced_with_compare_digest(monkeypatch):
     import main as prod_main
 
     monkeypatch.setenv("VERCEL_ENV", "preview")
+    monkeypatch.delenv("VERCEL", raising=False)
     monkeypatch.setenv("DASHBOARD_TOKEN", "test-token-value")
-    prod_main._authorize("test-token-value")
+    prod_main._authorize("test-token-value", _fake_request({}))
     with pytest.raises(Exception) as exc_info:
-        prod_main._authorize("wrong")
+        prod_main._authorize("wrong", _fake_request({}))
     assert getattr(exc_info.value, "status_code", None) == 401
