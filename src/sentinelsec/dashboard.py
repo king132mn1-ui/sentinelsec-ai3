@@ -17,6 +17,7 @@ from urllib.parse import urlparse
 from sentinelsec.events import log_event
 from sentinelsec.findings import FindingStore
 from sentinelsec.integrations import webhook_status
+from sentinelsec.supabase_store import SupabaseStore
 
 MAX_REQUEST_BODY = 16 * 1024
 TOOL_PROBES = (
@@ -44,6 +45,7 @@ class DashboardService:
         self.state_path = self.root / "data/state.json"
         self.candidates_path = self.root / "reports/candidates.json"
         self.findings = FindingStore(self.root / "data/findings.json")
+        self.supabase = SupabaseStore()
         self.run_lock = threading.Lock()
         self.last_job: dict = {"status": "idle"}
         self._tools_cache: list[dict] = []
@@ -130,10 +132,12 @@ class DashboardService:
     def integrations(self) -> list[dict]:
         hook = webhook_status()
         workflows = (self.root / ".github/workflows/tests.yml").is_file()
+        database = self.supabase.status()
         return [
             {"name": "Immunefi public feed", "authentication_required": False, "status": "configured", "configured": True, "details": "Public feed; no API key required."},
             {"name": "Outgoing signed webhook", "authentication_required": True, "status": "configured" if hook["configured"] else "not_configured", "configured": hook["configured"], "details": "Configure a public HTTPS URL and signing secret in the process environment; values are not shown here."},
             {"name": "GitHub Actions", "authentication_required": False, "status": "workflow_present" if workflows else "not_configured", "configured": workflows, "details": "Local dashboard does not authenticate to GitHub or query remote run status."},
+            {"name": "Supabase persistent storage", "authentication_required": True, "status": database["status"], "configured": database["configured"], "details": "Server-side service key required; publishable keys are never treated as privileged."},
         ]
 
     def settings(self) -> dict:

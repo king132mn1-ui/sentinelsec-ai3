@@ -1,5 +1,6 @@
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -13,6 +14,7 @@ from sentinelsec.events import log_event
 from sentinelsec.integrations import send_webhook
 from sentinelsec.queue import enqueue_candidates, mark_task, next_authorized_task
 from sentinelsec.state import changed, load_state, mark_seen, record_history, save_state, unseen
+from sentinelsec.supabase_store import SupabaseStore, SupabaseUnavailable
 
 
 def discover_command(args):
@@ -41,6 +43,16 @@ def discover_command(args):
         "source_url": str(settings.get("feed_url", "")),
     }
     save_state(args.state, state)
+    cloud = SupabaseStore()
+    if cloud.configured:
+        for program in programs:
+            cloud.upsert("sentinel_programs", {"program_id": program.program_id, "payload": program.to_dict()}, "program_id")
+        for task in state.get("task_queue", []):
+            if isinstance(task, dict) and task.get("task_id"):
+                cloud.upsert("sentinel_tasks", {"task_id": task["task_id"], "status": str(task.get("status", "queued")), "priority": int(task.get("priority", 0)), "payload": task}, "task_id")
+        cloud.save_state(state)
+    elif os.getenv("SENTINELSEC_REQUIRE_CLOUD", "").strip() == "1":
+        raise SupabaseUnavailable("SENTINELSEC_REQUIRE_CLOUD=1 but SUPABASE_SERVICE_ROLE_KEY is missing")
     log_event("discovery.completed", {"candidate_count": len(programs), "new_count": len(fresh), "changed_count": len(changed_programs)})
     print(f"Candidates: {len(programs)}; new: {len(fresh)}; changed: {len(changed_programs)}; queued: {queue_added}")
     webhook = send_webhook("sentinelsec.discovery.completed", {

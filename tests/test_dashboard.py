@@ -157,4 +157,5 @@ def test_settings_endpoint_exposes_only_nonsecret_configuration(tmp_path, monkey
     service = DashboardService(tmp_path)
     assert service.settings() == {"feed_url": "https://immunefi.com/public-api/bounties.json", "minimum_bounty_usd": 100}
     assert "do-not-return" not in repr(service.integrations())
-    assert service.integrations()[-1]["status"] == "workflow_present"
+    integrations = {item["name"]: item for item in service.integrations()}
+    assert integrations["GitHub Actions"]["status"] == "workflow_present"
