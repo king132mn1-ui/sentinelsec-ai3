@@ -66,6 +66,8 @@ class DashboardService:
         state = self._read_json(self.state_path, {"seen_program_ids": [], "program_history": {}})
         candidates = self._read_json(self.candidates_path, [])
         findings = self.findings.list()
+        task_queue = state.get("task_queue", []) if isinstance(state, dict) else []
+        task_queue = task_queue if isinstance(task_queue, list) else []
         statuses = ("detected", "candidate", "under_review", "locally_reproduced", "validated", "rejected", "report_ready")
         severity_names = ("critical", "high", "medium", "low", "informational", "unknown")
         severities = {severity: sum((f.severity or "unknown").lower() == severity for f in findings) for severity in severity_names}
@@ -74,6 +76,8 @@ class DashboardService:
             "programs_seen": len(state.get("seen_program_ids", [])) if isinstance(state.get("seen_program_ids", []), list) else 0,
             "history_count": len(state.get("program_history", {})) if isinstance(state.get("program_history", {}), dict) else 0,
             "new_candidates": len(candidates) if isinstance(candidates, list) else 0,
+            "queued_tasks": sum(1 for item in task_queue if isinstance(item, dict) and item.get("status") not in {"completed", "rejected"}),
+            "active_task_id": state.get("active_task_id") if isinstance(state, dict) else None,
             "candidate_report_updated_at": self._report_updated_at(),
             "findings": {status: sum(f.status == status for f in findings) for status in statuses},
             "findings_by_severity": severities,

@@ -61,6 +61,7 @@ function renderOverview(overview) {
   $("#overview-cards").innerHTML = [
     metric("Programs seen", overview.programs_seen ?? 0, `${overview.history_count ?? 0} program snapshots`),
     metric("New candidates", overview.new_candidates ?? 0, overview.candidate_report_updated_at ? `Report ${overview.candidate_report_updated_at}` : "No candidate report yet"),
+    metric("Queued tasks", overview.queued_tasks ?? 0, overview.active_task_id ? `Active: ${overview.active_task_id}` : "No active task"),
     metric("Persisted findings", model.findings.length, "Across all lifecycle states"),
     metric("Audit reports", overview.audit_report_count ?? 0, `Discovery: ${overview.last_run?.status || "not run"}`),
   ].join("");

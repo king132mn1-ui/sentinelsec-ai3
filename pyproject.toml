@@ -7,7 +7,7 @@ name = "sentinelsec-ai"
 version = "0.2.0"
 description = "Safe Web3 bounty discovery and authorized source-review orchestrator"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = ["fastapi>=0.115"]
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0"]

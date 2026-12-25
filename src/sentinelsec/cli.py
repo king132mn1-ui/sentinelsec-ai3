@@ -1,6 +1,9 @@
 import argparse
 import json
+import shutil
+import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -8,6 +11,7 @@ from sentinelsec.audit import run_source_review
 from sentinelsec.discovery import discover
 from sentinelsec.events import log_event
 from sentinelsec.integrations import send_webhook
+from sentinelsec.queue import enqueue_candidates, mark_task, next_authorized_task
 from sentinelsec.state import changed, load_state, mark_seen, record_history, save_state, unseen
 
 
@@ -23,6 +27,7 @@ def discover_command(args):
     output_path = Path(args.output)
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(json.dumps([program.to_dict() for program in fresh], indent=2) + "\n", encoding="utf-8")
+    queue_added = enqueue_candidates(fresh, state)
     mark_seen(fresh, state)
     record_history(programs, state)
     state["last_run_utc"] = datetime.now(timezone.utc).isoformat()
@@ -30,13 +35,14 @@ def discover_command(args):
         "candidate_count": len(programs),
         "new_count": len(fresh),
         "changed_program_ids": [program.program_id for program in changed_programs],
+        "queue_added": queue_added,
         "status": "success",
         "source_name": str(settings.get("source_name", "Immunefi")),
         "source_url": str(settings.get("feed_url", "")),
     }
     save_state(args.state, state)
     log_event("discovery.completed", {"candidate_count": len(programs), "new_count": len(fresh), "changed_count": len(changed_programs)})
-    print(f"Candidates: {len(programs)}; new: {len(fresh)}; changed: {len(changed_programs)}")
+    print(f"Candidates: {len(programs)}; new: {len(fresh)}; changed: {len(changed_programs)}; queued: {queue_added}")
     webhook = send_webhook("sentinelsec.discovery.completed", {
         "candidate_count": len(programs),
         "new_count": len(fresh),
