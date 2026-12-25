@@ -1,22 +1,28 @@
 import argparse
 import json
+import sys
 from datetime import datetime, timezone
 from pathlib import Path
 
 from sentinelsec.audit import run_source_review
 from sentinelsec.discovery import discover
+from sentinelsec.events import log_event
 from sentinelsec.integrations import send_webhook
 from sentinelsec.state import changed, load_state, mark_seen, record_history, save_state, unseen
 
 
 def discover_command(args):
-    settings = json.loads(Path(args.config).read_text(encoding="utf-8"))
+    config_path = Path(args.config)
+    settings = json.loads(config_path.read_text(encoding="utf-8"))
+    if not isinstance(settings, dict):
+        raise ValueError("Configuration file must contain a JSON object")
     programs = discover(settings)
     state = load_state(args.state)
     fresh = unseen(programs, state)
     changed_programs = changed(programs, state)
-    Path(args.output).parent.mkdir(parents=True, exist_ok=True)
-    Path(args.output).write_text(json.dumps([program.to_dict() for program in fresh], indent=2) + "\n", encoding="utf-8")
+    output_path = Path(args.output)
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    output_path.write_text(json.dumps([program.to_dict() for program in fresh], indent=2) + "\n", encoding="utf-8")
     mark_seen(fresh, state)
     record_history(programs, state)
     state["last_run_utc"] = datetime.now(timezone.utc).isoformat()
@@ -25,8 +31,11 @@ def discover_command(args):
         "new_count": len(fresh),
         "changed_program_ids": [program.program_id for program in changed_programs],
         "status": "success",
+        "source_name": str(settings.get("source_name", "Immunefi")),
+        "source_url": str(settings.get("feed_url", "")),
     }
     save_state(args.state, state)
+    log_event("discovery.completed", {"candidate_count": len(programs), "new_count": len(fresh), "changed_count": len(changed_programs)})
     print(f"Candidates: {len(programs)}; new: {len(fresh)}; changed: {len(changed_programs)}")
     webhook = send_webhook("sentinelsec.discovery.completed", {
         "candidate_count": len(programs),
@@ -34,17 +43,25 @@ def discover_command(args):
         "changed_count": len(changed_programs),
     })
     if webhook["status"] not in {"not_configured", "delivered"}:
-        print(f"Webhook status: {webhook['status']} ({webhook.get('reason', webhook.get('http_status', 'unavailable'))})")
+        print(f"Webhook status: {webhook['status']} ({webhook.get('reason', webhook.get('http_status', 'unavailable'))})", file=sys.stderr)
     return 0
 
 
 def audit_command(args):
-    run_source_review(args.source, args.report_dir, args.scope_url, args.confirm_authorization, args.repository_url)
+    summary = run_source_review(
+        args.source,
+        args.report_dir,
+        args.scope_url,
+        args.confirm_authorization,
+        args.repository_url,
+        args.run_build_checks,
+    )
+    log_event("audit.completed", {"commit_hash": summary.get("commit_hash", ""), "report_dir": str(args.report_dir)})
     print(f"Report written to {args.report_dir}")
     return 0
 
 
-def main():
+def build_parser():
     parser = argparse.ArgumentParser(prog="sentinelsec")
     subs = parser.add_subparsers(dest="command", required=True)
     discover_parser = subs.add_parser("discover")
@@ -57,10 +74,25 @@ def main():
     audit_parser.add_argument("--scope-url", required=True)
     audit_parser.add_argument("--repository-url", default="")
     audit_parser.add_argument("--confirm-authorization", action="store_true")
+    audit_parser.add_argument(
+        "--run-build-checks",
+        action="store_true",
+        help="Run Cargo/Forge/Anchor builds and tests; use only in a disposable environment without secrets.",
+    )
     audit_parser.add_argument("--report-dir", default="reports/audit")
     audit_parser.set_defaults(func=audit_command)
-    args = parser.parse_args()
-    return args.func(args)
+    return parser
+
+
+def main(argv: list[str] | None = None):
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        return args.func(args)
+    except (OSError, ValueError, RuntimeError, KeyError, TypeError) as exc:
+        log_event("cli.error", {"command": args.command, "error": str(exc)[:1000]})
+        print(f"sentinelsec: {exc}", file=sys.stderr)
+        return 2
 
 
 if __name__ == "__main__":

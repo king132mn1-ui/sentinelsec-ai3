@@ -1,5 +1,133 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SentinelSec AI</title><link rel="stylesheet" href="/app.css"></head>
-<body><header><div><p class="eyebrow">SENTINELSEC AI</p><h1>Security research control room</h1><p class="muted">Local-only, authorization-first Web3 discovery and review.</p></div><button id="run-discovery">Run discovery</button></header>
-<main><section id="overview" class="cards"></section><div class="grid"><section class="panel"><div class="panel-head"><h2>Bounty programs</h2><span id="program-count" class="badge"></span></div><div id="programs"></div></section><section class="panel"><div class="panel-head"><h2>Tool status</h2></div><div id="tools"></div></section></div>
-<div class="grid"><section class="panel"><div class="panel-head"><h2>Findings</h2><span class="muted">Scanner output is never validation</span></div><div id="findings"></div></section><section class="panel"><div class="panel-head"><h2>Reports</h2></div><div id="reports"></div></section></div><div class="grid"><section class="panel"><div class="panel-head"><h2>Integrations &amp; secrets</h2><span class="muted">Values are never displayed</span></div><div id="integrations"></div></section></div></main><div id="toast" role="status"></div><script src="/app.js"></script></body></html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>SentinelSec AI</title>
+  <link rel="stylesheet" href="/app.css">
+</head>
+<body>
+  <header class="site-header">
+    <div class="brand-block">
+      <p class="eyebrow">SENTINELSEC AI</p>
+      <h1>Security research workspace</h1>
+      <p class="muted">Local-only discovery and authorized Web3 source review.</p>
+    </div>
+    <div class="header-actions">
+      <span id="last-refresh" class="muted">Waiting for local data</span>
+      <button id="run-discovery" type="button">Run discovery</button>
+    </div>
+  </header>
+
+  <nav id="main-nav" aria-label="Workspace sections">
+    <button class="nav-item active" data-view="overview" type="button">Overview</button>
+    <button class="nav-item" data-view="discovery" type="button">Discovery</button>
+    <button class="nav-item" data-view="programs" type="button">Bounty programs</button>
+    <button class="nav-item" data-view="chains" type="button">Supported chains</button>
+    <button class="nav-item" data-view="audits" type="button">Smart contract audits</button>
+    <button class="nav-item" data-view="evm" type="button">EVM audits</button>
+    <button class="nav-item" data-view="solana" type="button">Solana / Anchor</button>
+    <button class="nav-item" data-view="findings" type="button">Findings</button>
+    <button class="nav-item" data-view="reports" type="button">Reports</button>
+    <button class="nav-item" data-view="tools" type="button">Tools &amp; dependencies</button>
+    <button class="nav-item" data-view="integrations" type="button">API integrations</button>
+    <button class="nav-item" data-view="github" type="button">GitHub integration</button>
+    <button class="nav-item" data-view="settings" type="button">Settings</button>
+    <button class="nav-item" data-view="logs" type="button">Logs</button>
+    <button class="nav-item" data-view="tests" type="button">Test status</button>
+  </nav>
+
+  <main>
+    <div id="load-error" class="notice error" role="alert" hidden></div>
+
+    <section id="view-overview" class="view active" aria-labelledby="title-overview">
+      <div class="section-title"><div><p class="eyebrow">WORKSPACE</p><h2 id="title-overview">Overview</h2></div><span id="overview-updated" class="muted"></span></div>
+      <div id="overview-cards" class="cards"></div>
+      <div class="grid two">
+        <article class="panel"><h3>Discovery snapshot</h3><div id="overview-discovery"></div></article>
+        <article class="panel"><h3>Finding severity</h3><div id="overview-severity"></div></article>
+      </div>
+      <p class="notice">Scanner output is not a confirmed finding. Verify program scope and reproduce issues locally before disclosure.</p>
+    </section>
+
+    <section id="view-discovery" class="view" aria-labelledby="title-discovery">
+      <div class="section-title"><div><p class="eyebrow">PUBLIC PROGRAM DATA</p><h2 id="title-discovery">Discovery</h2></div></div>
+      <div id="discovery-details" class="panel"></div>
+    </section>
+
+    <section id="view-programs" class="view" aria-labelledby="title-programs">
+      <div class="section-title"><div><p class="eyebrow">BOUNTY PROGRAMS</p><h2 id="title-programs">Candidate programs</h2></div><span id="program-count" class="badge"></span></div>
+      <label class="search-label" for="program-search">Search candidate report</label>
+      <input id="program-search" type="search" placeholder="Name, chain, or program ID">
+      <div id="programs" class="panel list-panel"></div>
+    </section>
+
+    <section id="view-chains" class="view" aria-labelledby="title-chains">
+      <div class="section-title"><div><p class="eyebrow">FROM DISCOVERY DATA</p><h2 id="title-chains">Supported chains</h2></div></div>
+      <div id="chains" class="panel"></div>
+    </section>
+
+    <section id="view-audits" class="view" aria-labelledby="title-audits">
+      <div class="section-title"><div><p class="eyebrow">LOCAL SOURCE REVIEWS</p><h2 id="title-audits">Smart contract audits</h2></div></div>
+      <div id="audits" class="panel"></div>
+    </section>
+
+    <section id="view-evm" class="view" aria-labelledby="title-evm">
+      <div class="section-title"><div><p class="eyebrow">SOLIDITY / EVM</p><h2 id="title-evm">EVM audits</h2></div></div>
+      <div id="evm-audits" class="panel"></div>
+    </section>
+
+    <section id="view-solana" class="view" aria-labelledby="title-solana">
+      <div class="section-title"><div><p class="eyebrow">RUST / SOLANA</p><h2 id="title-solana">Solana / Anchor audits</h2></div></div>
+      <div id="solana-audits" class="panel"></div>
+    </section>
+
+    <section id="view-findings" class="view" aria-labelledby="title-findings">
+      <div class="section-title"><div><p class="eyebrow">TRIAGE LIFECYCLE</p><h2 id="title-findings">Findings</h2></div><span class="muted">Status changes are recorded locally</span></div>
+      <label class="search-label" for="finding-search">Filter findings</label>
+      <input id="finding-search" type="search" placeholder="Search title, project, status, severity">
+      <div id="findings" class="panel list-panel"></div>
+    </section>
+
+    <section id="view-reports" class="view" aria-labelledby="title-reports">
+      <div class="section-title"><div><p class="eyebrow">LOCAL FILES</p><h2 id="title-reports">Reports</h2></div></div>
+      <div id="reports" class="panel list-panel"></div>
+    </section>
+
+    <section id="view-tools" class="view" aria-labelledby="title-tools">
+      <div class="section-title"><div><p class="eyebrow">RUNTIME PROBES</p><h2 id="title-tools">Tools &amp; dependencies</h2></div><button id="refresh-tools" class="secondary" type="button">Recheck tools</button></div>
+      <p class="muted">A tool is marked verified only when its version command exits successfully.</p>
+      <div id="tools" class="panel list-panel"></div>
+    </section>
+
+    <section id="view-integrations" class="view" aria-labelledby="title-integrations">
+      <div class="section-title"><div><p class="eyebrow">CREDENTIALS STAY OUT OF THE UI</p><h2 id="title-integrations">API integrations</h2></div></div>
+      <div id="integrations" class="panel"></div>
+    </section>
+
+    <section id="view-github" class="view" aria-labelledby="title-github">
+      <div class="section-title"><div><p class="eyebrow">REPOSITORY WORKFLOWS</p><h2 id="title-github">GitHub integration</h2></div></div>
+      <div id="github-status" class="panel"></div>
+    </section>
+
+    <section id="view-settings" class="view" aria-labelledby="title-settings">
+      <div class="section-title"><div><p class="eyebrow">NON-SECRET OPTIONS</p><h2 id="title-settings">Settings</h2></div></div>
+      <div id="settings" class="panel"></div>
+    </section>
+
+    <section id="view-logs" class="view" aria-labelledby="title-logs">
+      <div class="section-title"><div><p class="eyebrow">LOCAL EVENT HISTORY</p><h2 id="title-logs">Logs</h2></div></div>
+      <div id="logs" class="panel list-panel"></div>
+    </section>
+
+    <section id="view-tests" class="view" aria-labelledby="title-tests">
+      <div class="section-title"><div><p class="eyebrow">RECORDED LOCAL RUN</p><h2 id="title-tests">Test status</h2></div></div>
+      <div id="test-status" class="panel"></div>
+    </section>
+  </main>
+
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script src="/app.js"></script>
+</body>
+</html>

@@ -37,3 +37,18 @@ def test_changed_program_is_detected():
 def test_invalid_state_without_backup_fails_closed(tmp_path):
     path = tmp_path / "state.json"; path.write_text("{not-json")
     with pytest.raises(ValueError): load_state(path)
+
+
+def test_state_rejects_invalid_field_shapes(tmp_path):
+    path = tmp_path / "state.json"
+    path.write_text(json.dumps({"schema_version": 2, "seen_program_ids": [None], "program_history": {}, "last_run_utc": None}))
+    with pytest.raises(ValueError, match="corrupt"):
+        load_state(path)
+
+
+def test_source_change_is_recorded_in_program_history():
+    program = Program("alpha", "Alpha", source_name="Immunefi", source_url="https://immunefi.com/public-api/bounties.json")
+    state = {"schema_version": 2, "seen_program_ids": [], "program_history": {}, "last_run_utc": None}
+    record_history([program], state)
+    program.source_url = "https://immunefi.com/changed-feed.json"
+    assert [item.program_id for item in changed([program], state)] == ["alpha"]

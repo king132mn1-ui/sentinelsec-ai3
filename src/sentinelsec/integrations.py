@@ -20,6 +20,7 @@ from typing import Mapping
 from urllib.parse import urlsplit
 
 MAX_WEBHOOK_BYTES = 64 * 1024
+MAX_WEBHOOK_TIMEOUT = 60
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -28,7 +29,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 def _resolve_public_webhook(url: str):
-    """Return one validated getaddrinfo record, or None for unsafe URLs.
+    """Return a validated getaddrinfo record, or None for unsafe URLs.
 
     Every DNS answer must be globally routable. The returned sockaddr is used
     for the actual TCP connection, so a second DNS lookup cannot rebind it.
@@ -37,11 +38,12 @@ def _resolve_public_webhook(url: str):
         parsed = urlsplit(url)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
             return None
-        if parsed.port not in (None, 443):
+        if parsed.fragment or parsed.port not in (None, 443):
             return None
-        answers = socket.getaddrinfo(
-            parsed.hostname, 443, type=socket.SOCK_STREAM
-        )
+        hostname = parsed.hostname.rstrip(".").lower()
+        if hostname == "localhost" or hostname.endswith((".localhost", ".local", ".internal")):
+            return None
+        answers = socket.getaddrinfo(parsed.hostname, 443, type=socket.SOCK_STREAM)
         if not answers:
             return None
         for family, socktype, proto, _canonname, sockaddr in answers:
@@ -145,6 +147,7 @@ def send_webhook(
             "reason": "webhook_url_must_be_public_https",
         }
 
+    timeout = max(1, min(int(timeout), MAX_WEBHOOK_TIMEOUT))
     timestamp = str(int(time.time()))
     body = json.dumps(
         {"event": event, "timestamp": int(timestamp), "data": data},
@@ -185,5 +188,5 @@ def send_webhook(
             }
     except urllib.error.HTTPError as exc:
         return {"status": "rejected", "http_status": exc.code}
-    except (OSError, urllib.error.URLError, TimeoutError):
+    except (OSError, urllib.error.URLError, TimeoutError, http.client.HTTPException):
         return {"status": "delivery_failed"}

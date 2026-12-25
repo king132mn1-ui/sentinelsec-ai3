@@ -44,13 +44,21 @@ def test_webhook_signs_timestamp_and_exact_body(monkeypatch):
     captured = {}
     pinned = (socket.AF_INET, socket.SOCK_STREAM, 6, ("93.184.216.34", 443))
     monkeypatch.setattr(integrations, "_resolve_public_webhook", lambda url: pinned)
-    monkeypatch.setattr(integrations.urllib.request, "build_opener", lambda *handlers: (captured.update(handlers=handlers) or Opener()))
+    monkeypatch.setattr(
+        integrations.urllib.request,
+        "build_opener",
+        lambda *handlers: (captured.update(handlers=handlers) or Opener()),
+    )
     monkeypatch.setattr(integrations.time, "time", lambda: 1_800_000_000)
     secret = "s" * 40
     result = integrations.send_webhook(
         "test.event",
         {"count": 2},
-        env={"SENTINELSEC_WEBHOOK_URL": "https://hooks.example.test/events", "SENTINELSEC_WEBHOOK_SECRET": secret},
+        env={
+            "SENTINELSEC_WEBHOOK_URL": "https://hooks.example.test/events",
+            "SENTINELSEC_WEBHOOK_SECRET": secret,
+        },
+        timeout=integrations.MAX_WEBHOOK_TIMEOUT + 100,
     )
     request = captured["request"]
     body = request.data
@@ -58,10 +66,14 @@ def test_webhook_signs_timestamp_and_exact_body(monkeypatch):
     signature = request.get_header("X-sentinelsec-signature")
     expected = hmac.new(secret.encode(), timestamp.encode() + b"." + body, hashlib.sha256).hexdigest()
     assert result == {"status": "delivered", "http_status": 204}
+    assert captured["timeout"] == integrations.MAX_WEBHOOK_TIMEOUT
     assert signature == "sha256=" + expected
     assert json.loads(body)["event"] == "test.event"
     assert secret not in repr(result)
-    pinned_handler = next(h for h in captured["handlers"] if isinstance(h, integrations._PinnedHTTPSHandler))
+    pinned_handler = next(
+        handler for handler in captured["handlers"]
+        if isinstance(handler, integrations._PinnedHTTPSHandler)
+    )
     assert pinned_handler._address_info == pinned
 
 
@@ -75,8 +87,40 @@ def test_dns_resolution_rejects_any_non_global_answer(monkeypatch):
 
 
 def test_dns_resolution_failure_is_rejected(monkeypatch):
-    monkeypatch.setattr(integrations.socket, "getaddrinfo", lambda *args, **kwargs: (_ for _ in ()).throw(socket.gaierror("no DNS")))
+    monkeypatch.setattr(
+        integrations.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: (_ for _ in ()).throw(socket.gaierror("no DNS")),
+    )
     assert integrations._resolve_public_webhook("https://hooks.example.test/events") is None
+
+
+def test_invalid_webhook_destinations_are_rejected(monkeypatch):
+    monkeypatch.setattr(
+        integrations.socket,
+        "getaddrinfo",
+        lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 443))],
+    )
+    assert not integrations._is_public_webhook("http://hooks.example.test/events")
+    assert not integrations._is_public_webhook("https://localhost/events")
+    assert not integrations._is_public_webhook("https://service.local/events")
+    assert not integrations._is_public_webhook("https://user:pass@example.com/events")
+    assert not integrations._is_public_webhook("https://example.com:8443/events")
+    assert not integrations._is_public_webhook("https://example.com/events#fragment")
+
+
+def test_webhook_payload_limit_is_enforced(monkeypatch):
+    pinned = (socket.AF_INET, socket.SOCK_STREAM, 6, ("93.184.216.34", 443))
+    monkeypatch.setattr(integrations, "_resolve_public_webhook", lambda url: pinned)
+    result = integrations.send_webhook(
+        "test.event",
+        {"payload": "x" * integrations.MAX_WEBHOOK_BYTES},
+        env={
+            "SENTINELSEC_WEBHOOK_URL": "https://hooks.example.test/events",
+            "SENTINELSEC_WEBHOOK_SECRET": "s" * 40,
+        },
+    )
+    assert result == {"status": "rejected", "reason": "payload_too_large"}
 
 
 def test_redirects_are_never_followed():

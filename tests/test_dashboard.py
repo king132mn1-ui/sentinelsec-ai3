@@ -1,29 +1,51 @@
 import json
+import socket
 import threading
 from http.server import ThreadingHTTPServer
+from types import SimpleNamespace
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 import pytest
-from sentinelsec.dashboard import DashboardService, Handler, _is_loopback_bind, serve
+
+from sentinelsec.dashboard import DashboardService, Handler, MAX_REQUEST_BODY, _is_loopback_bind, serve
 from sentinelsec.findings import Finding
 
 
+def _start_server(service):
+    handler = type("TestHandler", (Handler,), {"service": service})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server, thread, f"http://127.0.0.1:{server.server_port}"
+
+
 def test_dashboard_reads_real_state_and_reports(tmp_path):
-    (tmp_path / "data").mkdir(); (tmp_path / "reports").mkdir()
+    (tmp_path / "data").mkdir()
+    (tmp_path / "reports").mkdir()
     (tmp_path / "data/state.json").write_text(json.dumps({"seen_program_ids": ["one"], "program_history": {"one": {}}}))
-    (tmp_path / "reports/candidates.json").write_text("[]")
+    (tmp_path / "reports/candidates.json").write_text(json.dumps([{"chains": ["Ethereum", "Base"]}]))
     service = DashboardService(tmp_path)
     service.findings.upsert(Finding(project="fixture", title="Candidate"))
     overview = service.overview()
     assert overview["programs_seen"] == 1
     assert overview["findings"]["detected"] == 1
-    assert any(item["name"] == "reports/candidates.json" for item in service.reports())
+    assert overview["findings_by_severity"]["informational"] == 1
+    assert overview["new_candidates"] == 1
+    assert service.supported_chains() == ["Base", "Ethereum"]
 
 
-def test_dashboard_tool_status_is_explicit():
-    tools = DashboardService(".").tools()
-    assert tools and {"name", "available", "path"} <= tools[0].keys()
+def test_dashboard_tool_status_requires_a_successful_version_probe(monkeypatch, tmp_path):
+    monkeypatch.setattr("sentinelsec.dashboard.shutil.which", lambda name: f"/fake/{name}")
+    monkeypatch.setattr("sentinelsec.dashboard.subprocess.run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="tool 1.2.3\n"))
+    tools = DashboardService(tmp_path).tools()
+    assert tools
+    assert all(item["status"] == "verified" and item["version"] == "tool 1.2.3" for item in tools)
+
+    service = DashboardService(tmp_path)
+    monkeypatch.setattr("sentinelsec.dashboard.subprocess.run", lambda *args, **kwargs: SimpleNamespace(returncode=127, stdout="missing subcommand"))
+    tools = service.tools(refresh=True)
+    assert all(item["status"] == "failed" for item in tools)
 
 
 def test_dashboard_bind_rejects_non_loopback(tmp_path):
@@ -34,11 +56,7 @@ def test_dashboard_bind_rejects_non_loopback(tmp_path):
 
 def test_dashboard_security_headers_and_same_origin_post(tmp_path):
     service = DashboardService(tmp_path)
-    handler = type("TestHandler", (Handler,), {"service": service})
-    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
-    thread = threading.Thread(target=server.serve_forever, daemon=True)
-    thread.start()
-    base = f"http://127.0.0.1:{server.server_port}"
+    server, thread, base = _start_server(service)
     try:
         with urlopen(base + "/api/integrations") as response:
             assert response.headers["X-Content-Type-Options"] == "nosniff"
@@ -70,3 +88,73 @@ def test_dashboard_security_headers_and_same_origin_post(tmp_path):
         server.shutdown()
         server.server_close()
         thread.join(timeout=2)
+
+
+def test_malformed_content_length_returns_400(tmp_path):
+    server, thread, base = _start_server(DashboardService(tmp_path))
+    try:
+        port = server.server_port
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as client:
+            client.sendall(
+                b"POST /api/discovery/run HTTP/1.1\r\n"
+                + f"Host: 127.0.0.1:{port}\r\n".encode()
+                + f"Origin: {base}\r\n".encode()
+                + b"Content-Type: application/json\r\nContent-Length: not-a-number\r\nConnection: close\r\n\r\n{}"
+            )
+            response = b""
+            while chunk := client.recv(4096):
+                response += chunk
+        assert b"400 Bad Request" in response
+        assert b"invalid_content_length" in response
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_oversized_body_returns_400(tmp_path):
+    server, thread, base = _start_server(DashboardService(tmp_path))
+    try:
+        port = server.server_port
+        with socket.create_connection(("127.0.0.1", port), timeout=2) as client:
+            client.sendall(
+                b"POST /api/discovery/run HTTP/1.1\r\n"
+                + f"Host: 127.0.0.1:{port}\r\n".encode()
+                + f"Origin: {base}\r\n".encode()
+                + b"Content-Type: application/json\r\n"
+                + f"Content-Length: {MAX_REQUEST_BODY + 1}\r\nConnection: close\r\n\r\n".encode()
+            )
+            response = b""
+            while chunk := client.recv(4096):
+                response += chunk
+        assert b"400 Bad Request" in response
+        assert b"request_body_too_large" in response
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_missing_dashboard_asset_returns_controlled_404(tmp_path):
+    server, thread, base = _start_server(DashboardService(tmp_path))
+    try:
+        with pytest.raises(HTTPError) as exc:
+            urlopen(base + "/")
+        assert exc.value.code == 404
+        assert json.loads(exc.value.read())["error"] == "dashboard_asset_not_found"
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=2)
+
+
+def test_settings_endpoint_exposes_only_nonsecret_configuration(tmp_path, monkeypatch):
+    (tmp_path / "config").mkdir()
+    (tmp_path / ".github/workflows").mkdir(parents=True)
+    (tmp_path / "config/settings.json").write_text(json.dumps({"feed_url": "https://immunefi.com/public-api/bounties.json", "api_key": "never-expose", "minimum_bounty_usd": 100}))
+    (tmp_path / ".github/workflows/tests.yml").write_text("name: tests")
+    monkeypatch.setenv("SENTINELSEC_WEBHOOK_SECRET", "do-not-return")
+    service = DashboardService(tmp_path)
+    assert service.settings() == {"feed_url": "https://immunefi.com/public-api/bounties.json", "minimum_bounty_usd": 100}
+    assert "do-not-return" not in repr(service.integrations())
+    assert service.integrations()[-1]["status"] == "workflow_present"
