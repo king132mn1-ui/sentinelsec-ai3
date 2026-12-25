@@ -86,6 +86,21 @@ def health() -> dict:
     }
 
 
+@app.get("/api/_probe-headers")
+def probe_headers(request: Request) -> dict:
+    """TEMPORARY diagnostic: echo request header names (values redacted except presence)."""
+    return {
+        "headers": sorted(request.headers.keys()),
+        "sso_like": {
+            k: ("present" if v.strip() else "empty")
+            for k, v in request.headers.items()
+            if "sso" in k.lower() or "user" in k.lower() or "oidc" in k.lower() or "protection" in k.lower()
+        },
+        "vercel_env": os.getenv("VERCEL_ENV", ""),
+        "vercel": os.getenv("VERCEL", ""),
+    }
+
+
 @app.get("/api/overview")
 def overview(request: Request, x_sentinel_token: str | None = Header(default=None)):
     _authorize(x_sentinel_token, request)
