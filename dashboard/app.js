@@ -12,7 +12,7 @@ const safeExternalUrl = (value) => {
 };
 const reportHref = (name) => "/" + String(name).split("/").map(encodeURIComponent).join("/");
 const STATUS_OPTIONS = ["detected", "candidate", "under_review", "locally_reproduced", "validated", "rejected", "report_ready"];
-let model = { programs: [], findings: [], audits: [], tools: [], reports: [] };
+let model = { programs: [], findings: [], audits: [], tools: [], reports: [], tasks: [], executions: [] };
 
 async function get(path) {
   const response = await fetch(path, { headers: { Accept: "application/json" } });
@@ -109,6 +109,28 @@ function renderPrograms() {
   }).join("") : empty(model.programs.length ? "No programs match this search." : "No new candidate report found.");
 }
 
+function renderTasks() {
+  const query = ($("#task-search")?.value || "").trim().toLowerCase();
+  const tasks = model.tasks.filter((task) => JSON.stringify(task).toLowerCase().includes(query));
+  const countEl = $("#task-count");
+  if (countEl) countEl.textContent = `${tasks.length} shown / ${model.tasks.length} queued`;
+  const box = $("#tasks");
+  if (!box) return;
+  box.innerHTML = tasks.length ? tasks.map((task) => {
+    const repo = safeExternalUrl(task.repository_url || (Array.isArray(task.repository_urls) ? task.repository_urls[0] : ""));
+    const scope = safeExternalUrl(task.official_scope_url || task.program_url);
+    const bounty = task.max_bounty_usd == null ? "unknown" : `$${Number(task.max_bounty_usd).toLocaleString()}`;
+    return `<article class="row"><div><strong>${esc(task.program_name || task.program_id || task.task_id)}</strong><small>${esc(task.task_id)} · status: ${esc(task.status || "unknown")} · priority: ${esc(task.priority ?? "unknown")}</small><small>Max bounty: ${esc(bounty)} · authorization confirmed: ${esc(task.authorization_confirmed ? "yes" : "no")} · attempts: ${esc(task.attempts ?? 0)}</small><small>Source commit: ${esc(task.source_commit_sha || "not pinned")}</small></div><div class="row-links">${scope ? `<a class="link" href="${esc(scope)}" target="_blank" rel="noopener noreferrer">Scope</a>` : ""}${repo ? `<a class="link" href="${esc(repo)}" target="_blank" rel="noopener noreferrer">Repository</a>` : `<span class="status">No repository URL</span>`}</div></article>`;
+  }).join("") : empty(model.tasks.length ? "No tasks match this search." : "No tasks queued yet. Discovery creates awaiting_authorization tasks only.");
+  const execBox = $("#executions");
+  if (execBox) {
+    execBox.innerHTML = model.executions.length ? model.executions.map((item) => {
+      const payload = item.payload && typeof item.payload === "object" ? item.payload : {};
+      return `<article class="row"><div><strong>${esc(item.execution_id || "execution")}</strong><small>Task: ${esc(item.task_id || "unknown")} · status: ${esc(item.status || "unknown")}</small><small>${esc(item.started_at || item.updated_at || "")} ${esc(item.finished_at ? "→ " + item.finished_at : "")}</small><small>${esc(JSON.stringify(payload).slice(0, 300))}</small></div></article>`;
+    }).join("") : empty("No executions recorded yet.");
+  }
+}
+
 function renderChains(chains) {
   $("#chains").innerHTML = chains.length ? `<div class="chip-list">${chains.map((chain) => `<span class="chip">${esc(chain)}</span>`).join("")}</div><p class="muted">Derived only from the current candidate report; this is not a list of all chains the audit engine supports.</p>` : empty("The current candidate report contains no chain metadata.");
 }
@@ -187,15 +209,16 @@ function renderGithub(info, integrations) {
 async function load() {
   const errorBox = $("#load-error");
   try {
-    const [overview, programs, chains, findings, tools, integrations, reports, audits, settings, logs, testStatus, github] = await Promise.all([
-      get("/api/overview"), get("/api/programs"), get("/api/chains"), get("/api/findings"), get("/api/tools"),
+    const [overview, programs, tasks, executions, chains, findings, tools, integrations, reports, audits, settings, logs, testStatus, github] = await Promise.all([
+      get("/api/overview"), get("/api/programs"), get("/api/tasks").catch(() => []), get("/api/executions").catch(() => []), get("/api/chains"), get("/api/findings"), get("/api/tools"),
       get("/api/integrations"), get("/api/reports"), get("/api/audits"), get("/api/settings"), get("/api/logs"),
       get("/api/test-status"), get("/api/github"),
     ]);
-    model = { programs, findings, audits, tools, reports };
+    model = { programs, findings, audits, tools, reports, tasks, executions };
     renderOverview(overview);
     renderDiscovery(overview);
     renderPrograms();
+    renderTasks();
     renderChains(chains);
     renderAudits();
     renderFindings();
@@ -218,6 +241,7 @@ async function load() {
 
 document.querySelectorAll(".nav-item").forEach((button) => button.addEventListener("click", () => setView(button.dataset.view)));
 $("#program-search").addEventListener("input", renderPrograms);
+$("#task-search")?.addEventListener("input", renderTasks);
 $("#finding-search").addEventListener("input", renderFindings);
 $("#refresh-tools").addEventListener("click", async () => {
   try {

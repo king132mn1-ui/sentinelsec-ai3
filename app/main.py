@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import sys
+from hmac import compare_digest
 from pathlib import Path
 
 from fastapi import FastAPI, Header, HTTPException, Request
@@ -17,15 +18,38 @@ service = DashboardService(ROOT)
 app = FastAPI(title="SentinelSec AI Dashboard", docs_url=None, redoc_url=None)
 
 
+@app.middleware("http")
+async def security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "no-referrer")
+    response.headers.setdefault(
+        "Content-Security-Policy",
+        "default-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'self'",
+    )
+    response.headers.setdefault("Cache-Control", "no-store")
+    return response
+
+
+def _is_production() -> bool:
+    return os.getenv("VERCEL_ENV", "").strip().lower() == "production" or os.getenv("VERCEL", "") == "1"
+
+
 def _authorize(token: str | None) -> None:
     expected = os.getenv("DASHBOARD_TOKEN", "").strip()
-    # The Vercel project is protected by SSO. A token is still required when
-    # the app is moved to a custom/public domain or when explicitly configured.
-    if not expected and os.getenv("VERCEL") == "1":
-        return
+    # Fail closed in production: Vercel SSO is defense-in-depth, not the
+    # application's own authorization. A missing token must never silently
+    # expose the API if SSO is ever disabled or bypassed via a custom domain.
+    # Non-production Vercel previews keep the SSO-only behaviour for usability,
+    # but still enforce the token whenever one is configured.
     if not expected:
+        if _is_production() and os.getenv("VERCEL_ENV", "").strip().lower() == "production":
+            raise HTTPException(status_code=503, detail="DASHBOARD_TOKEN is not configured")
+        if os.getenv("VERCEL") == "1":
+            return
         raise HTTPException(status_code=503, detail="DASHBOARD_TOKEN is not configured")
-    if token != expected:
+    if not token or not compare_digest(token, expected):
         raise HTTPException(status_code=401, detail="unauthorized")
 
 

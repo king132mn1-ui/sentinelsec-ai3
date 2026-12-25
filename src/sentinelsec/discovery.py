@@ -7,6 +7,8 @@ import re
 import socket
 import time
 import unicodedata
+import http.client
+import ssl
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timezone
@@ -22,6 +24,75 @@ MAX_FEED_BYTES = 25 * 1024 * 1024
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def _resolve_public_host(hostname: str, port: int = 443):
+    """Resolve once and return (family, socktype, proto, sockaddr).
+
+    Every answer must be globally routable. The validated sockaddr is then
+    pinned for the actual connection so a second lookup cannot rebind DNS
+    (TOCTOU), mirroring the webhook pinning in integrations.py.
+    """
+    host = hostname.rstrip(".").lower()
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        raise ValueError("Feed URL must use a public host")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None:
+        if not address.is_global:
+            raise ValueError("Feed URL must resolve only to public addresses")
+        sockaddr = (host, port, 0, 0) if address.version == 6 else (host, port)
+        family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+        return family, socket.SOCK_STREAM, 0, sockaddr
+    answers = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    if not answers:
+        raise ValueError("Feed URL must resolve to a public HTTPS host")
+    for _family, _socktype, _proto, _canon, sockaddr in answers:
+        address = ipaddress.ip_address(sockaddr[0].split("%", 1)[0])
+        if not address.is_global:
+            raise ValueError("Feed URL must resolve only to public addresses")
+    family, socktype, proto, _canonname, sockaddr = answers[0]
+    return family, socktype, proto, sockaddr
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, address_info, **kwargs):
+        self._validated_address_info = address_info
+        super().__init__(host, **kwargs)
+
+    def connect(self):
+        family, socktype, proto, sockaddr = self._validated_address_info
+        sock = socket.socket(family, socktype, proto)
+        try:
+            if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(self.timeout)
+            if self.source_address:
+                sock.bind(self.source_address)
+            sock.connect(sockaddr)
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, address_info):
+        super().__init__()
+        self._address_info = address_info
+
+    def https_open(self, req):
+        return self.do_open(
+            lambda host, **kwargs: _PinnedHTTPSConnection(
+                host,
+                self._address_info,
+                **{key: value for key, value in kwargs.items() if key != "check_hostname"},
+            ),
+            req,
+            context=self._context,
+            check_hostname=None,
+        )
 
 
 def first(obj: dict[str, Any], *keys: str) -> Any:
@@ -188,18 +259,7 @@ def _validate_feed_url(url: str) -> str:
             raise ValueError("Feed URL must be HTTPS and contain no embedded credentials")
         if parsed.port not in (None, 443) or parsed.fragment:
             raise ValueError("Feed URL must use HTTPS port 443 and must not contain a fragment")
-        host = parsed.hostname.rstrip(".").lower()
-        if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
-            raise ValueError("Feed URL must use a public host")
-        try:
-            addresses = {ipaddress.ip_address(host)}
-        except ValueError:
-            addresses = {
-                ipaddress.ip_address(item[4][0].split("%", 1)[0])
-                for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-            }
-        if not addresses or not all(address.is_global for address in addresses):
-            raise ValueError("Feed URL must resolve only to public addresses")
+        _resolve_public_host(parsed.hostname, 443)
         return url
     except (OSError, ValueError) as exc:
         if isinstance(exc, ValueError) and str(exc).startswith("Feed URL"):
@@ -242,8 +302,18 @@ def fetch_feed(
     url = _validate_feed_url(url)
     if timeout <= 0:
         raise ValueError("Feed timeout must be positive")
+    parsed = urlsplit(url)
+    assert parsed.hostname is not None
+    try:
+        address_info = _resolve_public_host(parsed.hostname, 443)
+    except ValueError as exc:
+        raise ValueError(str(exc)) from exc
     request = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "application/json"})
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _PinnedHTTPSHandler(address_info),
+        _NoRedirect(),
+    )
     cache = Path(cache_path) if cache_path else None
     attempts = max(1, int(retries))
     backoff = max(0.0, float(backoff_seconds))
