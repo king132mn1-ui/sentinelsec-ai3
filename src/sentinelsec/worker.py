@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 import shutil
 import subprocess
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
 
@@ -17,6 +17,89 @@ _MAX_ATTEMPTS = 3
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _parse_date(value: Any) -> date | None:
+    if value is None or value == "":
+        return None
+    if isinstance(value, datetime):
+        return value.astimezone(timezone.utc).date()
+    if isinstance(value, date):
+        return value
+    text = str(value).strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except ValueError:
+        try:
+            return date.fromisoformat(text[:10])
+        except ValueError:
+            return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc).date()
+
+
+def program_ended(task_or_program: dict[str, Any], today: date | None = None) -> bool:
+    """True when the official feed dates show the program has ended.
+
+    Reads ``end_date``/``evaluation_end_date`` (and feed-style
+    ``endDate``/``evaluationEndDate``) from a task row or program dict. A
+    program is ended once its submission ``end_date`` is in the past; the
+    evaluation window only governs judging already-submitted reports and
+    never re-opens submissions, so it does not keep a task auditable.
+    Missing/unparseable dates are treated as not ended (unknown), never as
+    proof of liveness.
+    """
+    if not isinstance(task_or_program, dict):
+        return False
+    end_raw = None
+    for key in ("end_date", "endDate"):
+        if task_or_program.get(key) not in (None, ""):
+            end_raw = task_or_program.get(key)
+            break
+    end = _parse_date(end_raw)
+    if end is None:
+        return False
+    current = today or datetime.now(timezone.utc).date()
+    return end < current
+
+
+def task_is_auditable(task: dict[str, Any], today: date | None = None) -> bool:
+    """Claim predicate: authorized, pinned, and not ended per feed dates."""
+    if program_ended(task, today=today):
+        return False
+    return (
+        str(task.get("status")) in {"authorized", "retryable"}
+        and task.get("authorization_confirmed") is True
+        and bool(_task_repository_url(task))
+        and bool(_COMMIT_RE.fullmatch(str(task.get("source_commit_sha", "")).strip().lower() or ""))
+        and str(task.get("official_scope_url", "")).startswith("https://")
+    )
+
+
+def close_ended_authorized_tasks(state: dict[str, Any], today: date | None = None) -> list[str]:
+    """Close authorized/retryable tasks whose program has ended.
+
+    Defense in depth for the scheduled worker: even if a task was authorized
+    while its evaluation window was still open, it must not be audited once
+    the submission end date has passed. Returns the closed task IDs.
+    """
+    closed: list[str] = []
+    for task in state.get("task_queue", []) or []:
+        if not isinstance(task, dict):
+            continue
+        if str(task.get("status")) not in {"authorized", "retryable"}:
+            continue
+        if program_ended(task, today=today):
+            mark_closed_no_audit(
+                state,
+                str(task.get("task_id", "")),
+                "Program ended (feed endDate in the past); no new audit permitted.",
+            )
+            closed.append(str(task.get("task_id", "")))
+    return closed
 
 
 def validate_authorization(task: dict[str, Any], commit_sha: str, scope_url: str, deployed_note: str) -> dict[str, Any]:
@@ -116,13 +199,7 @@ def claim_next_task(state: dict[str, Any]) -> dict[str, Any] | None:
     queue = [t for t in (state.get("task_queue") or []) if isinstance(t, dict)]
     queue.sort(key=lambda t: float(t.get("priority", 0) or 0), reverse=True)
     for task in queue:
-        if (
-            str(task.get("status")) in {"authorized", "retryable"}
-            and task.get("authorization_confirmed") is True
-            and _task_repository_url(task)
-            and _COMMIT_RE.fullmatch(str(task.get("source_commit_sha", "")).strip().lower() or "")
-            and str(task.get("official_scope_url", "")).startswith("https://")
-        ):
+        if task_is_auditable(task):
             task["status"] = "running"
             task["updated_at"] = _now()
             state["active_task_id"] = str(task.get("task_id", ""))

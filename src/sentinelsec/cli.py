@@ -16,6 +16,7 @@ from sentinelsec.queue import queue_candidates
 from sentinelsec.state import changed, load_state, mark_seen, record_history, save_state, unseen
 from sentinelsec.supabase_store import SupabaseStore, SupabaseUnavailable
 from sentinelsec.worker import (
+    close_ended_authorized_tasks,
     mark_authorized,
     mark_closed_no_audit,
     persist_state_safely,
@@ -94,16 +95,26 @@ def _persist_audit_to_cloud(summary: dict, args) -> dict:
     confirmed vulnerabilities. The matching queue task (deterministic ID from
     the program slug in the scope URL, when present) is updated in state and
     re-persisted so the dashboard reflects the completed cycle.
+
+    Always returns a stable ``execution_id``: the Supabase ID when persisted,
+    otherwise a deterministic local ID derived from program + commit +
+    timestamp (``local-...``). This keeps ``last_execution_id`` on the task
+    non-empty even when the service-role key is unavailable locally, so the
+    queue state never loses the link between a task and its audit run.
     """
+    program_id = (getattr(args, "program_id", "") or "").strip() or _program_id_from_scope_url(str(summary.get("scope_url") or ""))
+    commit_hash = str(summary.get("commit_hash", "")).strip()
+    finished_at = str(summary.get("created_at") or datetime.now(timezone.utc).isoformat())
+    suffix = commit_hash[:12] if commit_hash else finished_at.replace(":", "").replace("-", "")
+    local_execution_id = f"local-{program_id or 'audit'}-{suffix}-{finished_at[:19].replace(':', '').replace('-', '')}"
     cloud = SupabaseStore()
     if not cloud.configured:
-        return {"status": "not_configured"}
+        return {"status": "not_configured", "execution_id": local_execution_id}
     try:
-        program_id = (getattr(args, "program_id", "") or "").strip() or _program_id_from_scope_url(str(summary.get("scope_url") or ""))
         execution_id = cloud.persist_audit(summary, program_id)
         return {"status": "persisted", "execution_id": execution_id}
     except Exception as exc:  # keep local report authoritative; surface failure
-        return {"status": "failed", "reason": str(exc)[:300]}
+        return {"status": "failed", "reason": str(exc)[:300], "execution_id": local_execution_id}
 
 
 def audit_command(args):
@@ -180,6 +191,12 @@ def work_command(args):
     require_cloud = os.getenv("SENTINELSEC_REQUIRE_CLOUD", "").strip() == "1"
     work_root = Path(args.work_dir)
     work_root.mkdir(parents=True, exist_ok=True)
+    # Defense in depth: close any authorized task whose program has ended
+    # (feed endDate in the past) before claiming work. The evaluation window
+    # for submitted reports does not make a finished program auditable.
+    closed_ended = close_ended_authorized_tasks(state)
+    if closed_ended:
+        print(f"Closed {len(closed_ended)} ended-program task(s) without audit: {', '.join(closed_ended)}")
 
     def _runner(task, source_dir):
         report_dir = work_root / "reports" / str(task.get("task_id", "task"))
