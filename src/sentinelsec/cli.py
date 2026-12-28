@@ -15,6 +15,13 @@ from sentinelsec.integrations import send_webhook
 from sentinelsec.queue import queue_candidates
 from sentinelsec.state import changed, load_state, mark_seen, record_history, save_state, unseen
 from sentinelsec.supabase_store import SupabaseStore, SupabaseUnavailable
+from sentinelsec.worker import (
+    mark_authorized,
+    mark_closed_no_audit,
+    persist_state_safely,
+    process_one_task,
+    validate_authorization,
+)
 
 
 def discover_command(args):
@@ -123,6 +130,100 @@ def audit_command(args):
     return 0
 
 
+def _load_queue_state(args):
+    cloud = SupabaseStore()
+    require_cloud = os.getenv("SENTINELSEC_REQUIRE_CLOUD", "").strip() == "1"
+    if require_cloud and not cloud.configured:
+        raise SupabaseUnavailable("SENTINELSEC_REQUIRE_CLOUD=1 but SUPABASE_SERVICE_ROLE_KEY is missing")
+    state = cloud.load_state() if cloud.configured else None
+    if not isinstance(state, dict):
+        state = load_state(args.state)
+    return cloud, state
+
+
+def authorize_command(args):
+    """Record verified authorization facts for one queued program."""
+    cloud, state = _load_queue_state(args)
+    task = None
+    for item in state.get("task_queue", []) or []:
+        if isinstance(item, dict) and str(item.get("program_id")) == args.program_id:
+            task = item
+            break
+    if task is None:
+        raise KeyError(f"no queue task for program_id {args.program_id}")
+    verification = validate_authorization(task, args.source_commit_sha, args.official_scope_url, args.deployed_note)
+    mark_authorized(state, str(task["task_id"]), verification)
+    persistence = persist_state_safely(state, cloud, args.state)
+    print(f"Authorized task {task['task_id']} for {args.program_id} at {verification['source_commit_sha']} (cloud: {persistence['cloud']})")
+    return 0
+
+
+def close_command(args):
+    """Close a queued task without auditing (finished/ended program)."""
+    cloud, state = _load_queue_state(args)
+    task = None
+    for item in state.get("task_queue", []) or []:
+        if isinstance(item, dict) and str(item.get("program_id")) == args.program_id:
+            task = item
+            break
+    if task is None:
+        raise KeyError(f"no queue task for program_id {args.program_id}")
+    mark_closed_no_audit(state, str(task["task_id"]), args.reason)
+    persistence = persist_state_safely(state, cloud, args.state)
+    print(f"Closed task {task['task_id']} for {args.program_id}: {args.reason} (cloud: {persistence['cloud']})")
+    return 0
+
+
+def work_command(args):
+    """Consume authorized queue tasks: fetch exact commit, audit, persist."""
+    cloud, state = _load_queue_state(args)
+    require_cloud = os.getenv("SENTINELSEC_REQUIRE_CLOUD", "").strip() == "1"
+    work_root = Path(args.work_dir)
+    work_root.mkdir(parents=True, exist_ok=True)
+
+    def _runner(task, source_dir):
+        report_dir = work_root / "reports" / str(task.get("task_id", "task"))
+        summary = run_source_review(
+            str(source_dir),
+            str(report_dir),
+            str(task.get("official_scope_url", "")),
+            True,
+            str(task.get("repository_url", "")),
+            args.run_build_checks,
+        )
+        persistence = _persist_audit_to_cloud(summary, _ArgsLike(program_id=str(task.get("program_id", ""))))
+        finding_count = 0
+        for item in summary.get("results", []) or []:
+            if isinstance(item, dict) and isinstance(item.get("finding_count"), int):
+                finding_count += int(item["finding_count"])
+        return {
+            "status": "review_completed_with_findings" if finding_count else "review_completed",
+            "finding_count": finding_count,
+            "execution_id": persistence.get("execution_id", ""),
+            "persistence": persistence,
+        }
+
+    results = []
+    for _ in range(max(1, int(args.max_tasks))):
+        outcome = process_one_task(state, work_root, _runner)
+        results.append(outcome)
+        if outcome.get("status") == "no_authorized_task":
+            break
+    persistence = persist_state_safely(state, cloud, args.state)
+    processed = [r for r in results if r.get("processed")]
+    print(f"Processed {len(processed)} task(s); cloud state: {persistence['cloud']}")
+    for outcome in processed:
+        print(f"- {outcome.get('program_id', '')} ({outcome.get('task_id', '')}): {outcome.get('status', '')} findings={outcome.get('finding_count', 0)} execution={outcome.get('execution_id', '')}")
+    if require_cloud and persistence["cloud"] != "persisted":
+        raise SupabaseUnavailable(f"cloud persistence failed: {persistence}")
+    return 0
+
+
+class _ArgsLike:
+    def __init__(self, program_id: str = ""):
+        self.program_id = program_id
+
+
 def build_parser():
     parser = argparse.ArgumentParser(prog="sentinelsec")
     subs = parser.add_subparsers(dest="command", required=True)
@@ -145,6 +246,24 @@ def build_parser():
     )
     audit_parser.add_argument("--report-dir", default="reports/audit")
     audit_parser.set_defaults(func=audit_command)
+    authorize_parser = subs.add_parser("authorize", help="Record verified authorization facts for one queued program.")
+    authorize_parser.add_argument("--program-id", required=True)
+    authorize_parser.add_argument("--source-commit-sha", required=True)
+    authorize_parser.add_argument("--official-scope-url", required=True)
+    authorize_parser.add_argument("--deployed-note", required=True, help="Evidence note: how the deployed version was matched to this exact commit.")
+    authorize_parser.add_argument("--state", default="data/state.json")
+    authorize_parser.set_defaults(func=authorize_command)
+    close_parser = subs.add_parser("close", help="Close a queued task without auditing (finished/ended program).")
+    close_parser.add_argument("--program-id", required=True)
+    close_parser.add_argument("--reason", required=True)
+    close_parser.add_argument("--state", default="data/state.json")
+    close_parser.set_defaults(func=close_command)
+    work_parser = subs.add_parser("work", help="Consume authorized queue tasks: fetch exact commit, audit locally, persist.")
+    work_parser.add_argument("--state", default="data/state.json")
+    work_parser.add_argument("--work-dir", default="work/queue")
+    work_parser.add_argument("--max-tasks", type=int, default=1)
+    work_parser.add_argument("--run-build-checks", action="store_true")
+    work_parser.set_defaults(func=work_command)
     return parser
 
 
