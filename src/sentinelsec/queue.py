@@ -1,10 +1,38 @@
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from hashlib import sha256
 from typing import Any
 
 from sentinelsec.discovery import exact_github_repository_urls
+
+
+def _feed_date(item: Any, *keys: str) -> str:
+    """First non-empty feed date among ``keys`` as an ISO date string."""
+    for key in keys:
+        value = getattr(item, key, None)
+        if value not in (None, ""):
+            return str(value)
+        raw = getattr(item, "raw", None)
+        if isinstance(raw, dict) and raw.get(key) not in (None, ""):
+            return str(raw.get(key))
+    return ""
+
+
+def _is_ended(end_date: str, today: date | None = None) -> bool:
+    text = str(end_date or "").strip()
+    if not text:
+        return False
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        end = parsed.astimezone(timezone.utc).date() if parsed.tzinfo else parsed.date()
+    except ValueError:
+        try:
+            end = date.fromisoformat(text[:10])
+        except ValueError:
+            return False
+    current = today or datetime.now(timezone.utc).date()
+    return end < current
 
 
 def eligible_for_queue(program: Any) -> bool:
@@ -26,6 +54,11 @@ def eligible_for_queue(program: Any) -> bool:
     if getattr(program, "kyc_required", None) is True:
         return False
     if getattr(program, "invite_only", None) is True:
+        return False
+    # A finished/ended program (feed endDate in the past) must never enter
+    # the queue. The evaluation window for already-submitted reports does
+    # not reopen submissions, so it is deliberately not consulted here.
+    if _is_ended(_feed_date(program, "end_date", "endDate")):
         return False
     return bool(exact_github_repository_urls(getattr(program, "repository_urls", []) or []))
 
@@ -85,6 +118,8 @@ def enqueue_candidates(programs: list[Any], state: dict[str, Any]) -> int:
                 "authorization_confirmed": False,
                 "source_commit_sha": "",
                 "official_scope_url": str(program.url),
+                "end_date": _feed_date(program, "end_date", "endDate"),
+                "evaluation_end_date": _feed_date(program, "evaluation_end_date", "evaluationEndDate"),
                 "updated_at": datetime.now(timezone.utc).isoformat(),
             }
         )
