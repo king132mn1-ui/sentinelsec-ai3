@@ -1,6 +1,7 @@
 import json
 import math
 import urllib.error
+from datetime import datetime, timezone
 
 import pytest
 
@@ -124,7 +125,18 @@ def test_fetch_feed_retries_transient_failure_and_uses_cache(monkeypatch, tmp_pa
 
 def test_http_503_is_retried_and_falls_back_to_fresh_cache(monkeypatch, tmp_path):
     cache = tmp_path / "feed.json"
-    cache.write_text(json.dumps({"fetched_at_epoch": __import__("time").time(), "payload": [{"id": "cached"}]}))
+    fixed_now = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
+    class FrozenDateTime(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return fixed_now if tz is None else fixed_now.astimezone(tz)
+
+    monkeypatch.setattr("sentinelsec.discovery.datetime", FrozenDateTime)
+    cache.write_text(
+        json.dumps({"fetched_at_epoch": (fixed_now.timestamp() - 1), "payload": [{"id": "cached"}]}),
+        encoding="utf-8",
+    )
     calls = {"count": 0}
 
     class Response:

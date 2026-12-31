@@ -62,9 +62,8 @@ alter table public.sentinel_findings enable row level security;
 alter table public.sentinel_state enable row level security;
 alter table public.sentinel_events enable row level security;
 
--- The application currently uses a publishable key behind DASHBOARD_TOKEN.
--- Policies are deliberately scoped to authenticated service usage through the
--- API layer; no anonymous table policy is created.
+-- Server-side access uses SUPABASE_SERVICE_ROLE_KEY. No anonymous or
+-- authenticated table policy is created; direct client access stays denied.
 revoke all on table public.sentinel_programs from anon, authenticated;
 revoke all on table public.sentinel_tasks from anon, authenticated;
 revoke all on table public.sentinel_executions from anon, authenticated;

@@ -17,7 +17,7 @@ python scripts/project.py dashboard
 
 The helper uses the repository's `.venv` on both Windows and Linux. On Windows, use `py -3 scripts\project.py setup` if `python` is not the Python 3 launcher. Manual virtual-environment setup is also supported.
 
-Discovery reads `config/settings.json`, writes new candidates to `reports/candidates.json`, and persists resumable state to `data/state.json`. The second run does not reprocess already-seen program IDs. The local feed cache is stored in `data/immunefi-cache.json` and is ignored by Git.
+Discovery reads `config/settings.json`, writes new candidates to `reports/candidates.json`, and persists resumable state locally to `data/state.json`. When `SUPABASE_URL` and the server-only `SUPABASE_SERVICE_ROLE_KEY` are configured, Supabase is the authoritative resume source and stores programs, tasks, execution records, application state, and events before the local cache is updated. The second run resumes the queue and does not reprocess already-seen program IDs. The local feed cache is stored in `data/immunefi-cache.json` and is ignored by Git.
 
 ## Discovery configuration
 
@@ -54,7 +54,7 @@ Discovery reports are JSON candidate records containing bounty, launch, KYC, inv
 
 ## Local dashboard
 
-The repository includes a local dashboard backed by the real JSON state and reports; it does not display synthetic metrics. To create a local venv and install the app, use `python scripts/project.py setup`, then:
+The repository includes a local dashboard backed by real state and reports; it does not display synthetic metrics. Local-only development can use JSON files. When the server-side Supabase key is configured, programs, task state, findings, and events are read from and written to Supabase instead. To create a local venv and install the app, use `python scripts/project.py setup`, then:
 
 ```bash
 sentinelsec-dashboard
@@ -65,17 +65,17 @@ It shows discovery counts, current candidates, official links when the feed prov
 
 ## API keys, secrets, and webhooks
 
-The current Immunefi discovery source is public and requires no API key. Solidity/Rust analyzers run locally and do not require provider credentials. Do not put secrets in `config/settings.json`, reports, source control, or command-line arguments. Future provider credentials should be supplied through the execution environment or a dedicated secret manager; the dashboard reports integration configuration state without returning secret values.
+The current Immunefi discovery source is public and requires no API key. Solidity/Rust analyzers run locally and do not require provider credentials. For cloud persistence, provide `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` only through server-side environment/CI secret settings; the publishable `SUPABASE_KEY` is never accepted as privileged access. Do not put secrets in `config/settings.json`, reports, source control, browser code, or command-line arguments. The dashboard health endpoint reports whether the server-side storage connection is ready without returning secret values.
 
 An optional **outgoing** discovery webhook is supported. Set `SENTINELSEC_WEBHOOK_URL` to a public HTTPS endpoint and `SENTINELSEC_WEBHOOK_SECRET` to a random secret of at least 32 bytes using your shell/CI secret store. The process sends only aggregate candidate/new/changed counts; it signs the exact JSON body with HMAC-SHA256 and sends `X-SentinelSec-Timestamp` and `X-SentinelSec-Signature: sha256=...`. Missing webhook configuration disables delivery; failed delivery does not discard a successful discovery run. Redirects, non-HTTPS URLs, private/local destinations, and nonstandard ports are rejected. Never commit the webhook secret. Incoming webhooks are not implemented.
 
 ## GitHub Actions
 
-- **SentinelSec Discovery** supports manual `workflow_dispatch` and a weekly schedule. It installs the package, runs tests, fetches discovery data, persists state, and uploads `discovery-results`.
+- **SentinelSec Discovery** supports manual `workflow_dispatch` and `23 */6 * * *` (every six hours, UTC). It installs the package, runs tests, fetches discovery data, persists the complete snapshot to Supabase, and uploads `discovery-results`. Configure `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY` in GitHub Actions secrets; with `SENTINELSEC_REQUIRE_CLOUD=1`, a missing server key fails closed before discovery. A cron expression alone does not prove that scheduled runs are active or healthy; verify a successful scheduled run in Actions.
 - **Authorized Source Review** accepts an HTTPS repository URL, official scope URL, and an explicit authorization confirmation. It validates URLs, clones the authorized source, installs Slither/Foundry/Rust tooling on the runner, runs local review, and uploads `authorized-source-review`.
 - **SentinelSec Tests** runs on pull requests, pushes to `main`, and manual dispatch. Its CI matrix covers Ubuntu and Windows with Python 3.11 and 3.14; it installs the package, runs the full test suite, and compiles Python modules.
 
-Workflow permissions are least-privilege per job. The discovery workflow needs `contents: write` only to persist its state; the authorized review workflow uses `contents: read`. No workflow sends transactions or submits reports. The authorized review job must not be given repository secrets; run third-party build scripts only in a disposable, credential-free environment.
+Workflow permissions are least-privilege per job. The discovery workflow uses `contents: read`; persistent state belongs in Supabase rather than commits to the source branch. The authorized review workflow uses `contents: read`. No workflow sends transactions or submits reports. The authorized review job must not be given repository secrets; run third-party build scripts only in a disposable, credential-free environment.
 
 ## Troubleshooting
 

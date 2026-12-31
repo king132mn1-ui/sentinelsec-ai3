@@ -30,8 +30,13 @@ def _authorize(token: str | None) -> None:
 
 
 @app.get("/api/health")
-def health() -> dict[str, str]:
-    return {"status": "ok", "service": "sentinelsec-dashboard"}
+def health() -> dict:
+    storage = service.supabase.status()
+    return {
+        "status": "ok" if storage.get("configured") else "degraded",
+        "service": "sentinelsec-dashboard",
+        "storage": storage,
+    }
 
 
 @app.get("/api/overview")
@@ -44,6 +49,18 @@ def overview(x_sentinel_token: str | None = Header(default=None)):
 def programs(x_sentinel_token: str | None = Header(default=None)):
     _authorize(x_sentinel_token)
     return service.programs()
+
+
+@app.get("/api/tasks")
+def tasks(x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token)
+    return service.tasks()
+
+
+@app.get("/api/executions")
+def executions(x_sentinel_token: str | None = Header(default=None)):
+    _authorize(x_sentinel_token)
+    return service.executions()
 
 
 @app.get("/api/chains")
@@ -67,7 +84,7 @@ def integrations(x_sentinel_token: str | None = Header(default=None)):
 @app.get("/api/findings")
 def findings(x_sentinel_token: str | None = Header(default=None)):
     _authorize(x_sentinel_token)
-    return [finding.to_dict() for finding in service.findings.list()]
+    return [finding.to_dict() for finding in service.list_findings()]
 
 
 @app.get("/api/reports")
