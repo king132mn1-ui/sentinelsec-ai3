@@ -27,7 +27,8 @@ jobs:
       - name: Discover
         run: python -m sentinelsec discover
         env:
-          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          # Project URLs are public identifiers; only the service key remains secret.
+          SUPABASE_URL: https://wubitkvslgpeazjnkzlf.supabase.co
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           SENTINELSEC_REQUIRE_CLOUD: "1"
       - uses: actions/upload-artifact@v4
