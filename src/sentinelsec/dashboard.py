@@ -72,8 +72,55 @@ class DashboardService:
 
     def list_findings(self) -> list[Finding]:
         if self.supabase.configured:
-            return [Finding.from_dict(item) for item in self.supabase.list_findings()]
+            return [self._finding_from_payload(item) for item in self.supabase.list_findings()]
         return self.findings.list()
+
+    @staticmethod
+    def _finding_from_payload(item: dict) -> Finding:
+        """Adapt a stored payload to the dashboard Finding model.
+
+        Local findings already match the model. Scanner findings persisted by
+        ``persist_audit`` use detector fields (check/tool/file/lines,
+        ``confirmation_status``) and historically lacked the required
+        ``project``/``title`` — which made /api/findings fail with HTTP 500 as
+        soon as the first scanner row existed. Map them explicitly and keep
+        every original field in ``extra``; never invent confirmation.
+        """
+        if not isinstance(item, dict):
+            raise ValueError("Finding record must be an object")
+        if item.get("project") and item.get("title"):
+            return Finding.from_dict(item)
+        check = str(item.get("check") or item.get("vulnerability_type") or "scanner_detector")
+        file_name = str(item.get("file") or "")
+        title = str(item.get("title") or f"{check}: {item.get('function') or file_name or 'scanner result'}").strip()
+        project = str(item.get("program_id") or item.get("project") or "unknown-program")
+        files = [file_name] if file_name else []
+        lines = item.get("lines")
+        evidence = [
+            str(item.get("description") or ""),
+            f"tool={item.get('tool', 'slither')} check={check}" + (f" lines={lines}" if lines else ""),
+        ]
+        return Finding.from_dict(
+            {
+                "project": project,
+                "title": title,
+                "description": str(item.get("description") or ""),
+                "files": files,
+                "vulnerability_type": check,
+                "severity": str(item.get("severity") or "informational"),
+                "confidence": str(item.get("confidence") or "low"),
+                "detected_by": [str(item.get("tool") or "slither")],
+                "evidence": [line for line in evidence if line],
+                "program_url": str(item.get("program_url") or ""),
+                "scope_url": str(item.get("scope_url") or ""),
+                "commit_hash": str(item.get("commit_hash") or ""),
+                "status": str(item.get("status") or "detected"),
+                "finding_id": str(item.get("finding_id") or ""),
+                "created_at": str(item.get("created_at") or item.get("updated_at") or ""),
+                "updated_at": str(item.get("updated_at") or ""),
+                "extra": {key: value for key, value in item.items() if key not in Finding.__dataclass_fields__},
+            }
+        )
 
     def overview(self) -> dict:
         state = self._stored_state()

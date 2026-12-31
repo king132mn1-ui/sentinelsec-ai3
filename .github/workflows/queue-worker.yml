@@ -1,0 +1,54 @@
+name: SentinelSec Queue Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      max_tasks:
+        description: Maximum authorized tasks to process in this run
+        required: true
+        default: "1"
+        type: string
+  schedule:
+    # One hour after each discovery tick (discovery runs at minute 23 every
+    # six hours), consume authorized queue tasks. GitHub Actions uses UTC.
+    - cron: "23 1,7,13,19 * * *"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sentinelsec-queue-worker
+  cancel-in-progress: false
+
+jobs:
+  work:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: foundry-rs/foundry-toolchain@v1
+      - name: Install package
+        run: |
+          python -m pip install -e ".[dev]"
+          python -m pip install slither-analyzer
+      - name: Test
+        run: pytest -q
+      - name: Consume authorized queue tasks
+        run: python -m sentinelsec work --max-tasks "${MAX_TASKS:-1}"
+        env:
+          MAX_TASKS: ${{ inputs.max_tasks || '1' }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          SENTINELSEC_REQUIRE_CLOUD: "1"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: queue-worker-reports
+          path: work/queue/reports/
+          if-no-files-found: warn
+          retention-days: 14

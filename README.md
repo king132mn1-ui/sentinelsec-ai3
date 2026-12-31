@@ -25,6 +25,10 @@ The default source is Immunefi's public feed. Configure `feed_url`, `minimum_bou
 
 A failed request is retried with exponential backoff. If the request still fails, a fresh-enough cache may be used; otherwise the run fails without replacing the last good state. State writes are atomic and keep a `.bak` copy. Schema version 1 is migrated to version 2. Historical metadata and changed candidate IDs are retained in the state file.
 
+Feed fetching validates that every DNS answer is globally routable and then **pins** the validated socket address for the actual TLS connection (SNI and certificate hostname checks still use the original hostname), so a second DNS lookup cannot rebind the destination between validation and connect. Redirects and ambient proxies are disabled. This mirrors the outbound webhook pinning.
+
+Queue contract: discovery creates tasks with both `repository_urls` (list) and `repository_url` (first URL, or `""`). `next_authorized_task` accepts legacy rows that only stored the plural field and normalizes them. A task is runnable only when `status` is `authorized`/`retryable`, `authorization_confirmed` is true, and repository URL, pinned `source_commit_sha`, and `official_scope_url` are all present.
+
 ## Authorized source review
 
 Only start this command after independently verifying the official program rules, exact repository, commit/source correspondence, deployments, networks, and excluded assets:
@@ -62,6 +66,12 @@ sentinelsec-dashboard
 ```
 
 It shows discovery counts, current candidates, official links when the feed provides them, verified tool versions, reports, persisted findings, local repository metadata, and test status. GitHub credentials are not read and remote workflow runs are not queried. The **Run discovery** action invokes the normal CLI with a single-process lock. Finding status changes are written to `data/findings.json` with a status history. External authorized audits are intentionally not started by a browser button because scope and authorization must be independently verified first. The dashboard has no user login and is strictly loopback-only: startup rejects non-loopback bind addresses, and requests require a local Host. State-changing API calls require a same-origin `Origin`, same-origin Fetch Metadata when supplied, and JSON content type. Security headers and no-store caching are applied. Do not expose it through a reverse proxy, tunnel, or network interface; it is designed for one trusted local operator, not multi-user hosting.
+
+### Cloud dashboard (Vercel)
+
+`app/main.py` serves the same dashboard read-only on Vercel (`https://sentinelsec-ai3.vercel.app/`). It reads programs, tasks, executions, findings, and events from Supabase when `SUPABASE_URL` + `SUPABASE_SERVICE_ROLE_KEY` are configured server-side, and falls back to local files otherwise. The **Task queue** view shows persisted tasks (starting at `awaiting_authorization`) and recent executions; it never starts an external audit.
+
+Authentication accepts either a matching `DASHBOARD_TOKEN` (sent as the `X-Sentinel-Token` header, compared in constant time) or a request that verifiably traversed Vercel's authenticated edge (`x-vercel-oidc-token` + `x-vercel-proxy-signature`, set by Vercel on every forwarded request; client-supplied copies are stripped at the edge and unauthenticated requests to SSO-protected deployments never reach the app). With neither, APIs fail closed (`503` when no token is configured, `401` on mismatch) — so disabling SSO or bypassing it via a custom domain cannot silently expose the API. Set `DASHBOARD_TOKEN` in the Vercel Production environment for token-based access. Security headers (`X-Content-Type-Options`, `X-Frame-Options`, `Referrer-Policy`, CSP, `Cache-Control: no-store`) are applied to every response.
 
 ## API keys, secrets, and webhooks
 

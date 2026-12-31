@@ -7,6 +7,8 @@ import re
 import socket
 import time
 import unicodedata
+import http.client
+import ssl
 import urllib.error
 import urllib.request
 from datetime import date, datetime, timezone
@@ -22,6 +24,75 @@ MAX_FEED_BYTES = 25 * 1024 * 1024
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def _resolve_public_host(hostname: str, port: int = 443):
+    """Resolve once and return (family, socktype, proto, sockaddr).
+
+    Every answer must be globally routable. The validated sockaddr is then
+    pinned for the actual connection so a second lookup cannot rebind DNS
+    (TOCTOU), mirroring the webhook pinning in integrations.py.
+    """
+    host = hostname.rstrip(".").lower()
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
+        raise ValueError("Feed URL must use a public host")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        address = None
+    if address is not None:
+        if not address.is_global:
+            raise ValueError("Feed URL must resolve only to public addresses")
+        sockaddr = (host, port, 0, 0) if address.version == 6 else (host, port)
+        family = socket.AF_INET6 if address.version == 6 else socket.AF_INET
+        return family, socket.SOCK_STREAM, 0, sockaddr
+    answers = socket.getaddrinfo(hostname, port, type=socket.SOCK_STREAM)
+    if not answers:
+        raise ValueError("Feed URL must resolve to a public HTTPS host")
+    for _family, _socktype, _proto, _canon, sockaddr in answers:
+        address = ipaddress.ip_address(sockaddr[0].split("%", 1)[0])
+        if not address.is_global:
+            raise ValueError("Feed URL must resolve only to public addresses")
+    family, socktype, proto, _canonname, sockaddr = answers[0]
+    return family, socktype, proto, sockaddr
+
+
+class _PinnedHTTPSConnection(http.client.HTTPSConnection):
+    def __init__(self, host, address_info, **kwargs):
+        self._validated_address_info = address_info
+        super().__init__(host, **kwargs)
+
+    def connect(self):
+        family, socktype, proto, sockaddr = self._validated_address_info
+        sock = socket.socket(family, socktype, proto)
+        try:
+            if self.timeout is not socket._GLOBAL_DEFAULT_TIMEOUT:
+                sock.settimeout(self.timeout)
+            if self.source_address:
+                sock.bind(self.source_address)
+            sock.connect(sockaddr)
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            sock.close()
+            raise
+
+
+class _PinnedHTTPSHandler(urllib.request.HTTPSHandler):
+    def __init__(self, address_info):
+        super().__init__()
+        self._address_info = address_info
+
+    def https_open(self, req):
+        return self.do_open(
+            lambda host, **kwargs: _PinnedHTTPSConnection(
+                host,
+                self._address_info,
+                **{key: value for key, value in kwargs.items() if key != "check_hostname"},
+            ),
+            req,
+            context=self._context,
+            check_hostname=None,
+        )
 
 
 def first(obj: dict[str, Any], *keys: str) -> Any:
@@ -135,6 +206,87 @@ def _program_id(value: Any) -> str:
     return "program-" + hashlib.sha256(normalized.encode("utf-8")).hexdigest()[:16]
 
 
+def normalize_github_repository_url(value: Any) -> str | None:
+    """Return a canonical https://github.com/<owner>/<repo> URL or None.
+
+    Organisation-root URLs such as https://github.com/SomeOrg/ have only one
+    path segment and are deliberately rejected: they do not identify an exact
+    repository that could be pinned to a deployed commit.
+    """
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = urlsplit(text)
+    except ValueError:
+        return None
+    if parsed.scheme != "https" or (parsed.hostname or "").casefold() != "github.com":
+        return None
+    if parsed.username or parsed.password:
+        return None
+    parts = [part for part in parsed.path.split("/") if part]
+    if len(parts) < 2:
+        return None
+    owner, repo = parts[0], parts[1]
+    if repo.endswith(".git"):
+        repo = repo[:-4]
+    if not owner or not repo:
+        return None
+    return f"https://github.com/{owner}/{repo}"
+
+
+def exact_github_repository_urls(values: Any) -> list[str]:
+    """Filter/normalise URLs down to exact GitHub repository URLs, preserving order."""
+    result: list[str] = []
+    for value in values or []:
+        normalized = normalize_github_repository_url(value)
+        if normalized and normalized not in result:
+            result.append(normalized)
+    return result
+
+
+def extract_scope_assets(raw: Any) -> list[dict[str, str]]:
+    """Return the feed's declared scope assets (type/url/title) without trusting them.
+
+    These are leads for official verification only; listing an asset here does
+    not prove it is in scope or that source matches a deployment.
+    """
+    if not isinstance(raw, dict):
+        return []
+    assets = raw.get("assets")
+    result: list[dict[str, str]] = []
+    if isinstance(assets, list):
+        for asset in assets:
+            if not isinstance(asset, dict):
+                continue
+            url = str(first(asset, "url", "link") or "").strip()
+            if not url:
+                continue
+            result.append(
+                {
+                    "type": str(asset.get("type") or "").strip(),
+                    "url": url,
+                    "title": str(first(asset, "title", "name") or "").strip(),
+                }
+            )
+    return result
+
+
+def _asset_repository_urls(item: dict[str, Any]) -> list[str]:
+    """Exact GitHub repos declared in raw ``assets``, smart-contract assets first."""
+    smart: list[str] = []
+    other: list[str] = []
+    for asset in extract_scope_assets(item):
+        normalized = normalize_github_repository_url(asset["url"])
+        if not normalized:
+            continue
+        if asset["type"].casefold() == "smart_contract":
+            smart.append(normalized)
+        else:
+            other.append(normalized)
+    return list(dict.fromkeys(smart + other))
+
+
 def normalize_entry(item: dict[str, Any], *, source_url: str = "", source_name: str = "Immunefi") -> Program:
     project = item.get("project") if isinstance(item.get("project"), dict) else {}
     slug = first(item, "slug", "id", "programId", "program_id", "handle")
@@ -143,6 +295,15 @@ def normalize_entry(item: dict[str, Any], *, source_url: str = "", source_name: 
     url = first(item, "url", "link", "website", "websiteUrl", "bountyUrl") or first(project, "url", "website") or ""
     maximum = first(item, "maxBounty", "max_bounty", "maximumBounty", "max_reward", "maxReward", "reward")
     launch = first(item, "launchDate", "launch_date", "createdAt", "created_at", "publishedAt", "published_at")
+    # Top-level fields keep their raw values for transparency, while exact
+    # repositories declared in the feed's assets are appended (normalised).
+    # Queue eligibility (queue.eligible_for_queue) only accepts exact repos.
+    repository_urls = list(
+        dict.fromkeys(
+            strings(first(item, "repositories", "repository", "github", "githubUrl", "github_url"))
+            + _asset_repository_urls(item)
+        )
+    )
     return Program(
         program_id=pid,
         name=str(name).strip(),
@@ -152,7 +313,7 @@ def normalize_entry(item: dict[str, Any], *, source_url: str = "", source_name: 
         kyc_required=as_bool(first(item, "kycRequired", "kyc_required", "requiresKyc", "requires_kyc", "kyc")),
         invite_only=as_bool(first(item, "inviteOnly", "invite_only", "isPrivate", "private")),
         chains=strings(first(item, "chains", "blockchains", "networks")),
-        repository_urls=strings(first(item, "repositories", "repository", "github", "githubUrl", "github_url")),
+        repository_urls=repository_urls,
         eligibility="candidate_requires_official_verification",
         raw=item,
         source_name=source_name,
@@ -188,18 +349,7 @@ def _validate_feed_url(url: str) -> str:
             raise ValueError("Feed URL must be HTTPS and contain no embedded credentials")
         if parsed.port not in (None, 443) or parsed.fragment:
             raise ValueError("Feed URL must use HTTPS port 443 and must not contain a fragment")
-        host = parsed.hostname.rstrip(".").lower()
-        if host == "localhost" or host.endswith((".localhost", ".local", ".internal")):
-            raise ValueError("Feed URL must use a public host")
-        try:
-            addresses = {ipaddress.ip_address(host)}
-        except ValueError:
-            addresses = {
-                ipaddress.ip_address(item[4][0].split("%", 1)[0])
-                for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-            }
-        if not addresses or not all(address.is_global for address in addresses):
-            raise ValueError("Feed URL must resolve only to public addresses")
+        _resolve_public_host(parsed.hostname, 443)
         return url
     except (OSError, ValueError) as exc:
         if isinstance(exc, ValueError) and str(exc).startswith("Feed URL"):
@@ -242,8 +392,18 @@ def fetch_feed(
     url = _validate_feed_url(url)
     if timeout <= 0:
         raise ValueError("Feed timeout must be positive")
+    parsed = urlsplit(url)
+    assert parsed.hostname is not None
+    try:
+        address_info = _resolve_public_host(parsed.hostname, 443)
+    except ValueError as exc:
+        raise ValueError(str(exc)) from exc
     request = urllib.request.Request(url, headers={"User-Agent": user_agent, "Accept": "application/json"})
-    opener = urllib.request.build_opener(_NoRedirect)
+    opener = urllib.request.build_opener(
+        urllib.request.ProxyHandler({}),
+        _PinnedHTTPSHandler(address_info),
+        _NoRedirect(),
+    )
     cache = Path(cache_path) if cache_path else None
     attempts = max(1, int(retries))
     backoff = max(0.0, float(backoff_seconds))

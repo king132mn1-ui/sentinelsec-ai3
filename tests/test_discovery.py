@@ -87,6 +87,12 @@ def test_feed_url_requires_public_https():
 
 def _mock_feed_transport(monkeypatch, handler):
     monkeypatch.setattr("sentinelsec.discovery._validate_feed_url", lambda url: url)
+    # fetch_feed now pins DNS resolution before opening; stub the resolver so
+    # unit tests do not depend on real DNS for example.test.
+    monkeypatch.setattr(
+        "sentinelsec.discovery._resolve_public_host",
+        lambda host, port=443: (2, 1, 0, ("93.184.216.34", 443)),
+    )
 
     class Opener:
         def open(self, request, timeout):
@@ -133,6 +139,10 @@ def test_http_503_is_retried_and_falls_back_to_fresh_cache(monkeypatch, tmp_path
             return fixed_now if tz is None else fixed_now.astimezone(tz)
 
     monkeypatch.setattr("sentinelsec.discovery.datetime", FrozenDateTime)
+    # _read_cache compares datetime.now(timezone.utc) against fetched_at_epoch.
+    # Pinning discovery.datetime makes the freshness check deterministic on
+    # every platform; the Windows CI flake came from the real clock racing
+    # the frozen cache timestamp.
     cache.write_text(
         json.dumps({"fetched_at_epoch": (fixed_now.timestamp() - 1), "payload": [{"id": "cached"}]}),
         encoding="utf-8",

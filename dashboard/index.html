@@ -24,6 +24,7 @@
     <button class="nav-item active" data-view="overview" type="button">Overview</button>
     <button class="nav-item" data-view="discovery" type="button">Discovery</button>
     <button class="nav-item" data-view="programs" type="button">Bounty programs</button>
+    <button class="nav-item" data-view="tasks" type="button">Task queue</button>
     <button class="nav-item" data-view="chains" type="button">Supported chains</button>
     <button class="nav-item" data-view="audits" type="button">Smart contract audits</button>
     <button class="nav-item" data-view="evm" type="button">EVM audits</button>
@@ -61,6 +62,16 @@
       <label class="search-label" for="program-search">Search candidate report</label>
       <input id="program-search" type="search" placeholder="Name, chain, or program ID">
       <div id="programs" class="panel list-panel"></div>
+    </section>
+
+    <section id="view-tasks" class="view" aria-labelledby="title-tasks">
+      <div class="section-title"><div><p class="eyebrow">PERSISTENT QUEUE</p><h2 id="title-tasks">Task queue</h2></div><span id="task-count" class="badge"></span></div>
+      <p class="muted">Tasks start as <code>awaiting_authorization</code>. A public listing is not authorization: a task can only run after official scope, exact repository, and pinned source commit are verified and authorization is explicitly confirmed.</p>
+      <label class="search-label" for="task-search">Search tasks</label>
+      <input id="task-search" type="search" placeholder="Program name, status, or task ID">
+      <div id="tasks" class="panel list-panel"></div>
+      <h3>Recent executions</h3>
+      <div id="executions" class="panel list-panel"></div>
     </section>
 
     <section id="view-chains" class="view" aria-labelledby="title-chains">

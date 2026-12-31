@@ -79,6 +79,59 @@ def test_dashboard_reads_persistent_supabase_records_when_configured(tmp_path):
     assert overview["findings_by_severity"]["high"] == 1
 
 
+def test_dashboard_adapts_scanner_finding_payload_without_500(tmp_path):
+    # Shape persisted by SupabaseStore.persist_audit (detector fields, no
+    # project/title). Previously Finding.from_dict raised and /api/findings
+    # returned HTTP 500 once the first scanner row existed.
+    scanner_payload = {
+        "finding_id": "audit-9c0ba34580ab-20261225T181800-slither",
+        "status": "detected",
+        "confirmation_status": "scanner_output_unconfirmed",
+        "severity": "high",
+        "tool": "slither",
+        "check": "reentrancy-balance",
+        "finding_count": 1,
+        "repository_url": "https://github.com/lidofinance/lend-markets",
+        "commit_hash": "9c0ba34580ab5cff4354be8cb701419fb02b65d5",
+        "scope_url": "https://immunefi.com/bug-bounty/lido-lend/scope/",
+        "program_id": "lido-lend",
+        "execution_id": "audit-9c0ba34580ab-20261225T181800",
+        "function": "LidoLendVaultAdapter.fallbackExit",
+        "file": "src/adapters/LidoLendVaultAdapter.sol",
+        "lines": [44, 65],
+        "description": "Reentrancy in LidoLendVaultAdapter.fallbackExit",
+        "updated_at": "2026-12-25T18:18:00+00:00",
+    }
+
+    class StoreStub:
+        configured = True
+
+        def load_state(self):
+            return {"seen_program_ids": [], "program_history": {}, "task_queue": []}
+
+        def list_programs(self):
+            return []
+
+        def list_findings(self):
+            return [scanner_payload]
+
+    service = DashboardService(tmp_path)
+    service.supabase = StoreStub()
+    findings = service.list_findings()
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding.finding_id == scanner_payload["finding_id"]
+    assert finding.project == "lido-lend"
+    assert "reentrancy-balance" in finding.title
+    assert finding.status == "detected"
+    assert finding.severity == "high"
+    assert finding.extra["confirmation_status"] == "scanner_output_unconfirmed"
+    assert finding.extra["check"] == "reentrancy-balance"
+    overview = service.overview()
+    assert overview["findings"]["detected"] == 1
+    assert overview["findings_by_severity"]["high"] == 1
+
+
 def test_dashboard_tool_status_requires_a_successful_version_probe(monkeypatch, tmp_path):
     monkeypatch.setattr("sentinelsec.dashboard.shutil.which", lambda name: f"/fake/{name}")
     monkeypatch.setattr("sentinelsec.dashboard.subprocess.run", lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="tool 1.2.3\n"))

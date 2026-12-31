@@ -134,6 +134,129 @@ class SupabaseStore:
             raise ValueError("event kind is required")
         self._request("POST", "sentinel_events", body={"kind": kind, "payload": payload}, prefer="return=minimal")
 
+    def persist_audit(self, summary: dict[str, Any], program_id: str = "") -> str:
+        """Persist one authorized local review: execution, findings, task, state, event.
+
+        Scanner detectors are stored with status ``detected`` (unconfirmed);
+        they are never promoted to confirmed findings here. When the review
+        names a program that has a queue task, that task is moved to
+        ``review_completed`` (or ``review_completed_with_findings``) and its
+        pinned commit/scope are recorded. Returns the execution ID.
+        """
+        finished_at = str(summary.get("created_at") or datetime.now(timezone.utc).isoformat())
+        commit_hash = str(summary.get("commit_hash", "")).strip()
+        repository_url = str(summary.get("repository_url", "")).strip()
+        scope_url = str(summary.get("scope_url") or summary.get("program_url", "")).strip()
+        results = summary.get("results") if isinstance(summary.get("results"), list) else []
+        finding_count = 0
+        for item in results:
+            if isinstance(item, dict) and isinstance(item.get("finding_count"), int):
+                finding_count += int(item["finding_count"])
+        suffix = commit_hash[:12] if commit_hash else finished_at.replace(":", "").replace("-", "")
+        execution_id = f"audit-{suffix}-{finished_at[:19].replace(':', '').replace('-', '')}"
+        status = "completed_with_findings" if finding_count else "completed"
+        execution_payload = {
+            "kind": "authorized_source_review",
+            "repository_url": repository_url,
+            "commit_hash": commit_hash,
+            "scope_url": scope_url,
+            "program_id": program_id,
+            "finding_count": finding_count,
+            "solidity_file_count": summary.get("solidity_file_count"),
+            "build_checks_enabled": bool(summary.get("build_checks_enabled")),
+            "limitations": summary.get("limitations", []),
+            "results": [
+                {
+                    "command": item.get("command"),
+                    "status": item.get("status"),
+                    "exit_code": item.get("exit_code"),
+                    "finding_count": item.get("finding_count"),
+                    "manifest": item.get("manifest"),
+                }
+                for item in results
+                if isinstance(item, dict)
+            ],
+        }
+        self.upsert(
+            "sentinel_executions",
+            {
+                "execution_id": execution_id,
+                "task_id": "",
+                "status": status,
+                "payload": execution_payload,
+                "started_at": finished_at,
+                "finished_at": finished_at,
+            },
+            "execution_id",
+        )
+        # Scanner output -> unconfirmed findings (one row per result entry that
+        # reported detectors; full detector detail stays in the local report
+        # artifact and its JSON is referenced by execution payload counts).
+        for item in results:
+            if not isinstance(item, dict) or not item.get("finding_count"):
+                continue
+            command = item.get("command") or []
+            tool = str(command[0]) if isinstance(command, list) and command else "scanner"
+            finding_id = f"{execution_id}-{tool}"
+            self.upsert_finding(
+                {
+                    "finding_id": finding_id,
+                    "status": "detected",
+                    "confirmation_status": "scanner_output_unconfirmed",
+                    "severity": "",
+                    "tool": tool,
+                    "finding_count": int(item["finding_count"]),
+                    "repository_url": repository_url,
+                    "commit_hash": commit_hash,
+                    "scope_url": scope_url,
+                    "program_id": program_id,
+                    "execution_id": execution_id,
+                    "updated_at": finished_at,
+                }
+            )
+        # Update the queue task in shared state so the dashboard shows the
+        # completed cycle, then persist state + task row together.
+        if program_id:
+            state = self.load_state() or {}
+            queue = state.get("task_queue") if isinstance(state.get("task_queue"), list) else []
+            task_status = "review_completed_with_findings" if finding_count else "review_completed"
+            for task in queue:
+                if isinstance(task, dict) and str(task.get("program_id")) == program_id:
+                    task["status"] = task_status
+                    task["source_commit_sha"] = commit_hash or str(task.get("source_commit_sha", ""))
+                    task["official_scope_url"] = scope_url or str(task.get("official_scope_url", ""))
+                    if repository_url:
+                        task["repository_url"] = repository_url
+                    task["authorization_confirmed"] = True
+                    task["attempts"] = int(task.get("attempts", 0) or 0) + 1
+                    task["last_execution_id"] = execution_id
+                    task["last_finding_count"] = finding_count
+                    task["updated_at"] = finished_at
+                    self.upsert(
+                        "sentinel_tasks",
+                        {
+                            "task_id": str(task.get("task_id", "")),
+                            "status": task_status,
+                            "priority": int(float(task.get("priority", 0) or 0)),
+                            "payload": task,
+                        },
+                        "task_id",
+                    )
+                    break
+            self.save_state(state)
+        self.record_event(
+            "audit.completed",
+            {
+                "execution_id": execution_id,
+                "repository_url": repository_url,
+                "commit_hash": commit_hash,
+                "program_id": program_id,
+                "finding_count": finding_count,
+                "status": status,
+            },
+        )
+        return execution_id
+
     def persist_discovery(self, programs: list[dict[str, Any]], state: dict[str, Any]) -> None:
         """Persist a completed discovery snapshot before local cache writes."""
         for program in programs:
